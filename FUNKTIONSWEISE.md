@@ -8,14 +8,10 @@ Audio Router verbindet jedes aktive Windows-Aufnahmegerät (z. B. Mikrofon, Line
 Line-In / Aufnahmegerät
         │ WASAPI Shared, Float32 Stereo
         ▼
-Eingangspuffer ──► EQ Wiedergabe (optional) ──► Sampleratenwandler ──► WASAPI-Ausgangspuffer
-                                                          │
-                                                          ▼
-                                                 Windows-Audio-Engine
-                                                          │
-                                     Discord + Audio Router werden gemischt
-                                                          ▼
-                                                    Lautsprecher
+                    ├─► EQ Wiedergabe (optional) ─► Sampleratenwandler ─► Limiter Wiedergabe (optional) ─► WASAPI-Ausgang
+                    └─► EQ Aufnahme (optional) ───► Limiter Aufnahme (optional) ─► Aufnahmequeue ─► Float-WAV
+
+WASAPI-Ausgang ─► Windows-Audio-Engine ─► Mischung mit Discord/Systemaudio ─► Lautsprecher
 ```
 
 Die Eingangs- und Ausgangsgeräte werden getrennt ausgewählt. **Start** öffnet beide Streams, **Stopp** beendet sie. **Aktualisieren** liest die aktiven Windows-Aufnahme- und Wiedergabeendpunkte erneut ein und stoppt eine laufende Route.
@@ -46,13 +42,14 @@ Eine grobe Ende-zu-Ende-Budgetabschätzung ist:
 Latenz ≈ gemeldete Capture-Streamlatenz
        + internes FIFO (Zielwert etwa 5 / 10 / 20 ms)
        + FIR-Gruppenlaufzeit (nur bei unterschiedlichen Raten: 32 / Eingangsrate)
+       + Limiter-Lookahead (nur im aktivierten Signalweg: 0 bis 10 ms)
        + gemeldete Render-Streamlatenz
        + nicht gemessene Treiber-, Geräte- und analoge Wandlungsanteile
 ```
 
 Beispiel bei 48 kHz Eingang, 44,1 kHz Ausgang und 10-ms-Puffer: Der interne Zielpuffer trägt ungefähr 10 ms bei; der zentrierte 64-Tap-FIR hat eine Gruppenlaufzeit von rund 32/48.000 s, also 0,67 ms. Hinzu kommen die in der App angezeigten Capture- und Render-Streamlatenzen sowie nicht separat bekannte Geräte- und Analoganteile. Das ist eine Abschätzung aus Parametern, **keine gemessene Round-Trip-Latenz**. Die beiden `GetStreamLatency`-Werte sind Treiber-/Windows-Angaben, keine Messung vom Eingang bis zum Lautsprecher. Die tatsächliche Laufzeit kann je nach Gerät und Treiber abweichen. Microsoft beschreibt [`GetStreamLatency`](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getstreamlatency) als maximale Streamlatenz; [`GetBufferSize`](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getbuffersize) meldet die Pufferkapazität in Frames. Eine Kapazität ist nicht gleich der tatsächlich gefüllten Warteschlange.
 
-Der Weg ist für geringe Verzögerung ausgelegt: eventgesteuerte WASAPI-Puffer, ein begrenztes vorallokiertes FIFO und keine Datei-I/O oder Locks im Audiothread. Bei gleichen Raten läuft kein großer Sampleratenfilter. Bei unterschiedlichen Raten fallen 64 FIR-Taps pro Ausgangsframe und Kanal an; hinzu kommen sieben Biquad-Bänder pro aktivem Signalpfad. Das ist eine feste, begrenzte Rechenlast, aber es wurde kein CPU-Benchmark durchgeführt. Der Audiothread registriert sich nicht bei MMCSS; sehr kleine Puffer können deshalb unter hoher Systemlast oder ungünstigen Treibern knacksen. Größere Puffer verringern das Ausfallrisiko, erhöhen aber das FIFO-Latenzbudget. Windows-Geräteperioden und USB-/Interface-Puffer können den kleinsten erreichbaren Wert begrenzen.
+Der Weg ist für geringe Verzögerung ausgelegt: eventgesteuerte WASAPI-Puffer, begrenzte vorallokierte Ringe und keine Datei-I/O, Speicherallokation oder Locks im Audioworker. Bei gleichen Raten läuft kein großer Sampleratenfilter. Bei unterschiedlichen Raten fallen 64 FIR-Taps pro Ausgangsframe und Kanal an; hinzu kommen sieben Biquad-Bänder pro aktivem EQ-Pfad. Der aktive Limiter ergänzt kanalgekoppelte Peak-Erkennung und Gainregelung pro Sample sowie bis zu 10 ms Vorhaltepuffer. Das ist eine feste Rechenlast, aber es wurde kein CPU-Benchmark durchgeführt. Der Audiothread registriert sich nicht bei MMCSS; sehr kleine Puffer können deshalb unter hoher Systemlast oder ungünstigen Treibern knacksen. Größere Puffer verringern das Ausfallrisiko, erhöhen aber das FIFO-Latenzbudget. Windows-Geräteperioden und USB-/Interface-Puffer können den kleinsten erreichbaren Wert begrenzen.
 
 ## Live-Equalizer
 
@@ -66,7 +63,29 @@ Die sieben Punkte sind standardmäßig bei 60, 150, 400, 1.000, 2.500, 6.000 und
 
 **EQ auf Wiedergabe** und **EQ auf Aufnahme** sind unabhängig schaltbar. Wiedergabe-EQ liegt vor Sampleratenwandlung und Ausgangspuffer. Aufnahme-EQ bearbeitet eine getrennte Eingangskopie vor der Aufnahmequeue. Damit kann die Aufnahme EQ enthalten, während die Wiedergabe trocken bleibt, oder umgekehrt. Bei ausgeschaltetem EQ für einen Pfad werden dessen Samples unverändert am EQ vorbei geleitet.
 
-Der EQ verarbeitet Float32-Stereo. Starke positive Verstärkung kann den digitalen Pegel über 0 dBFS treiben und hörbare Verzerrungen verursachen; die Anwendung hat keinen Limiter. Klicks können außerdem entstehen, wenn Windows oder der Gerätetreiber Audiopuffer nicht rechtzeitig bedient. Shelving- und Passfilter, Spektrum-Analyzer, Presets und automatisches Pegel-Matching gibt es nicht.
+Der EQ verarbeitet Float32-Stereo. Starke positive Verstärkung kann den digitalen Pegel über 0 dBFS treiben und hörbare Verzerrungen verursachen, wenn der optionale Limiter für diesen Signalweg ausgeschaltet ist. Klicks können außerdem entstehen, wenn Windows oder der Gerätetreiber Audiopuffer nicht rechtzeitig bedient. Shelving- und Passfilter, Spektrum-Analyzer, Presets und automatisches Pegel-Matching gibt es nicht.
+
+## Optionaler Limiter
+
+Der Limiter ist unabhängig für **Wiedergabe** und **Aufnahme** aktivierbar. Beide Zweige verwenden dieselben Reglereinstellungen, aber getrennte Detektoren, Gain-Hüllkurven und Verzögerungsspeicher. Er arbeitet mit kanalgekoppelter Stereo-Peakerkennung: ein lauter Ausschlag auf einer Seite reduziert den Gain beider Seiten.
+
+Die Regler sind:
+
+- **Input gain:** −12 bis +18 dB vor der Erkennung.
+- **Threshold:** −36 bis 0 dBFS; oberhalb der Schwelle setzt die Kompressionskennlinie ein.
+- **Ratio:** 2:1 bis 20:1; bestimmt, wie stark Pegel oberhalb des Thresholds reduziert werden. 20:1 ist der Standard.
+- **Soft knee:** 0 bis 12 dB weicher Übergang um den Threshold.
+- **Attack:** 0 bis 20 ms; 0 bedeutet sofortige Gain-Absenkung.
+- **Release:** 10 bis 500 ms bis sich die Gain-Reduktion erholt.
+- **Lookahead:** 0 bis 10 ms vorausblickendes Peak-Fenster und entsprechende Verzögerung des bearbeiteten Signals.
+- **Output gain:** −12 bis +12 dB nach der Gain-Regelung.
+- **Ceiling:** −12 bis 0 dBFS als absolute Sample-Peak-Grenze hinter dem Output-Gain.
+
+Standardwerte sind Input 0 dB, Threshold −6 dBFS, Ceiling −1 dBFS, Ratio 20:1, Attack 1 ms, Release 100 ms, Lookahead 3 ms, Knee 3 dB und Output 0 dB. Parameteränderungen werden im Audioworker geglättet. Der bearbeitete Signalzweig wird beim Ein-/Ausschalten überblendet. Die Anzeige `GR` zeigt die aktuelle Gain-Reduktion in dB.
+
+Die Wiedergabebegrenzung liegt **nach** dem Sampleratenwandler, die Aufnahmebegrenzung nach dem Aufnahme-EQ und vor der Aufnahmequeue. Aktivierter Lookahead fügt im jeweils bearbeiteten Signalweg bis zu 10 ms Verzögerung hinzu; beim Beginn einer Aufnahme kann dessen Anfang entsprechend kurz mit Stille gefüllt sein, weil der Limiter keinen Ton aus der Zeit vor dem Aufnahmestart übernehmen soll. Bei ausgeschaltetem Limiter wird der trockene EQ-Ausgang direkt weitergereicht und erhält keine Lookahead-Verzögerung.
+
+Das Ceiling ist eine harte Grenze für digitale **Samplewerte**, keine True-Peak-Garantie. Zwischen Samples rekonstruierte Peaks können höher liegen, weil kein Oversampling-True-Peak-Meter oder True-Peak-Limiter eingebaut ist. Die harte Begrenzung kann hörbar verzerren, wenn Attack/Lookahead zu kurz sind, sehr hohe Input-/Output-Verstärkung gewählt wird oder starke Übersteuerung anliegt. Ein Limiter ersetzt weder korrekt eingepegelte Hardware noch einen True-Peak-Mastering-Limiter.
 
 ## Aufnahme und aufgezeichnete Daten
 
@@ -76,12 +95,13 @@ Bei 48 kHz sind es 48.000 Frames/s, 384.000 Byte/s bzw. etwa 23,0 MB/min. Bei 44
 
 Der Audiothread kopiert Frames in eine vorallokierte 10-Sekunden-SPSC-Queue. Bei 48 kHz benötigt diese Queue etwa 3,84 MB. Ein separater Writer-Thread schreibt und finalisiert die Datei; langsame Datenträgerzugriffe halten deshalb den Audiothread nicht an. Wird die Queue trotz zehn Sekunden Reserve voll, zählt die App die verworfenen Frames. Eine abgeschlossene Aufnahme ohne gemeldete Queueverluste bedeutet, dass die App alle eingereihten Frames geschrieben hat; es ist keine Garantie gegen Verluste vor WASAPI, im Treiber oder in der Hardware.
 
-Der Aufnahmepfad bekommt das Eingangssignal vor dem Wiedergabe-Sampleratenwandler. **EQ auf Aufnahme** wendet denselben 7-Band-EQ auf eine eigene Signalkopie an. Ist die Option aus, wird die Aufnahme trocken gespeichert. WAV/RIFF-Größenlimit und Datei-/Datenträgerfehler werden in der Oberfläche gemeldet.
+Der Aufnahmepfad bekommt das Eingangssignal vor dem Wiedergabe-Sampleratenwandler. **EQ auf Aufnahme** wendet denselben 7-Band-EQ auf eine eigene Signalkopie an. Ist der EQ aus, ist die Aufnahme bezüglich EQ unbearbeitet; ein separat aktivierter Aufnahme-Limiter bearbeitet sie weiterhin. WAV/RIFF-Größenlimit und Datei-/Datenträgerfehler werden in der Oberfläche gemeldet.
 
 ## Bedienablauf
 
 1. Wähle ein aktives **Audioeingang**-Gerät (z. B. Line-In, Mikrofon oder USB-Interface) und unabhängig davon den gewünschten **Audioausgang**.
 2. Lass **Abweichende Raten wandeln** an, wenn Geräte verschiedene Raten verwenden, oder schalte die Option aus, um nur eine gemeinsame Rate zuzulassen.
 3. Aktiviere bei Bedarf **EQ auf Wiedergabe** und/oder **EQ auf Aufnahme** und forme die Kurve durch Ziehen der Bandpunkte. Wähle den Puffer und drücke **Start**. Prüfe in der Statuszeile die aktiven Geräteparameter.
-4. Für Discord wähle in dessen Audioeinstellungen denselben Wiedergabeausgang.
-5. Für eine Datei drücke **Aufnahme …**, wähle den Speicherort und danach **Aufnahme stoppen**. Warte, bis die Oberfläche den Abschluss meldet, bevor du die App schließt.
+4. Aktiviere den Limiter nach Bedarf getrennt für Wiedergabe und/oder Aufnahme. Stelle Input gain, Threshold, Ratio, Ceiling, Attack, Release, Lookahead, Soft knee und Output gain ein. Kontrolliere die GR-Anzeige; vermeide dauerhaft starke Gain-Reduktion und achte auf genügend Lookahead für kurze Spitzen.
+5. Für Discord wähle in dessen Audioeinstellungen denselben Wiedergabeausgang.
+6. Für eine Datei drücke **Aufnahme …**, wähle den Speicherort und danach **Aufnahme stoppen**. Warte, bis die Oberfläche den Abschluss meldet, bevor du die App schließt.

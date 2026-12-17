@@ -8,6 +8,7 @@ struct DeviceFormatInfo { std::wstring text, capabilities; std::vector<int> comm
 enum class RecordState { Idle, Starting, Recording, Stopping, Complete, Dropped, Failed, Limit };
 constexpr int EQ_BAND_COUNT = 7;
 struct EqBandSettings { float frequency, gainDb, q; };
+struct LimiterSettings { float inputDb, thresholdDb, ceilingDb, attackMs, releaseMs, lookaheadMs, kneeDb, outputDb, ratio; };
 bool EnumerateDevices(bool capture, std::vector<AudioDevice>& out, std::wstring& error);
 bool InspectDevice(const std::wstring& id, DeviceFormatInfo& info, std::wstring& error);
 bool StartRoute(const std::wstring& inputId, const std::wstring& outputId, int bufferMs, bool allowResampling, std::wstring& status, std::wstring& error);
@@ -22,3 +23,7 @@ void SetEqBand(int band, EqBandSettings settings);
 EqBandSettings GetEqBand(int band);
 float GetEqResponseDb(float frequencyHz, int sampleRate);
 int GetEqDisplayRate();
+void SetLimiterDestinations(bool playback, bool recording);
+void SetLimiterSettings(LimiterSettings settings);
+LimiterSettings GetLimiterSettings();
+float GetLimiterReduction(bool recording);
