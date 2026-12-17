@@ -35,10 +35,10 @@ Biquad MakePeak(float frequency,float gainDb,float q,int rate){
  Biquad b;b.b0=(float)((1+alpha*A)/a0);b.b1=(float)((-2*c)/a0);b.b2=(float)((1-alpha*A)/a0);b.a1=(float)((-2*c)/a0);b.a2=(float)((1-alpha/A)/a0);return b;
 }
 struct EqProcessor {
- EqBandSettings smooth[EQ_BAND_COUNT]{};Biquad coeff[EQ_BAND_COUNT]{};float z1[EQ_BAND_COUNT][2]{},z2[EQ_BAND_COUNT][2]{};bool initialized=false;
- void Update(int rate){for(int i=0;i<EQ_BAND_COUNT;i++){EqBandSettings target{gEqBands[i].frequency.load(std::memory_order_relaxed),gEqBands[i].gain.load(std::memory_order_relaxed),gEqBands[i].q.load(std::memory_order_relaxed)};if(!initialized)smooth[i]=target;else{smooth[i].frequency+=0.2f*(target.frequency-smooth[i].frequency);smooth[i].gainDb+=0.2f*(target.gainDb-smooth[i].gainDb);smooth[i].q+=0.2f*(target.q-smooth[i].q);}coeff[i]=MakePeak(smooth[i].frequency,smooth[i].gainDb,smooth[i].q,rate);}initialized=true;}
+ EqBandSettings smooth[EQ_BAND_COUNT]{};Biquad coeff[EQ_BAND_COUNT]{};float z1[EQ_BAND_COUNT][2]{},z2[EQ_BAND_COUNT][2]{};bool initialized=false;float wet=0,wetStep=0.001f;
+ void Update(int rate,UINT32 frames){double alpha=1.0-std::exp(-(double)frames/std::max(1.0,rate*0.1));wetStep=(float)(1.0-std::exp(-1.0/std::max(1.0,rate*0.02)));for(int i=0;i<EQ_BAND_COUNT;i++){EqBandSettings target{gEqBands[i].frequency.load(std::memory_order_relaxed),gEqBands[i].gain.load(std::memory_order_relaxed),gEqBands[i].q.load(std::memory_order_relaxed)};if(!initialized)smooth[i]=target;else{smooth[i].frequency=(float)std::exp(std::log(std::max(10.0f,smooth[i].frequency))+alpha*(std::log(std::max(10.0f,target.frequency))-std::log(std::max(10.0f,smooth[i].frequency))));smooth[i].gainDb+=(float)alpha*(target.gainDb-smooth[i].gainDb);smooth[i].q=(float)std::exp(std::log(std::max(0.3f,smooth[i].q))+alpha*(std::log(std::max(0.3f,target.q))-std::log(std::max(0.3f,smooth[i].q))));}coeff[i]=MakePeak(smooth[i].frequency,smooth[i].gainDb,smooth[i].q,rate);}initialized=true;}
  static float Run(float x,const Biquad& c,float& z1,float& z2){float y=c.b0*x+z1;z1=c.b1*x-c.a1*y+z2;z2=c.b2*x-c.a2*y;if(std::abs(z1)<1e-20f)z1=0;if(std::abs(z2)<1e-20f)z2=0;return y;}
- void Process(float inL,float inR,float& outL,float& outR){outL=inL;outR=inR;for(int i=0;i<EQ_BAND_COUNT;i++){outL=Run(outL,coeff[i],z1[i][0],z2[i][0]);outR=Run(outR,coeff[i],z1[i][1],z2[i][1]);}}
+ void Process(float inL,float inR,float& outL,float& outR,bool enabled){float l=inL,r=inR;for(int i=0;i<EQ_BAND_COUNT;i++){l=Run(l,coeff[i],z1[i][0],z2[i][0]);r=Run(r,coeff[i],z1[i][1],z2[i][1]);}float target=enabled?1.0f:0.0f;wet+=wetStep*(target-wet);outL=inL+(l-inL)*wet;outR=inR+(r-inR)*wet;}
 };
 struct Recorder {
  std::vector<float> queue; size_t capacity=0; int rate=0; std::wstring path;
@@ -69,7 +69,7 @@ int SelectCommonRate(IAudioClient* a,IAudioClient* b){int ar=SelectRate(a),br=Se
 struct Runtime {
  Ptr<IAudioClient> inClient,outClient; Ptr<IAudioCaptureClient> capture; Ptr<IAudioRenderClient> render;
  HANDLE inEvent=nullptr,outEvent=nullptr,stopEvent=nullptr; std::thread worker;
- int inputRate=0,outputRate=0,bufferMs=10; UINT32 inFrames=0,outFrames=0; REFERENCE_TIME inLatency=0,outLatency=0;std::vector<float> resampleTable;
+ int inputRate=0,outputRate=0,bufferMs=10; UINT32 inFrames=0,outFrames=0; REFERENCE_TIME inLatency=0,outLatency=0;bool inLatencyValid=false,outLatencyValid=false;std::vector<float> resampleTable;
  std::vector<float> playbackScratch,recordScratch;
  std::atomic<Recorder*> recorder{nullptr}; Recorder* currentRecorder=nullptr; std::vector<std::unique_ptr<Recorder>> recorders;
  ~Runtime(){if(inEvent)CloseHandle(inEvent);if(outEvent)CloseHandle(outEvent);if(stopEvent)CloseHandle(stopEvent);}
@@ -139,9 +139,9 @@ void Worker(Runtime* r){
    while(packets){BYTE* data=nullptr;UINT32 frames=0;DWORD flags=0; if(FAILED(r->capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr))){failed=true;break;}
     const float* src=(const float*)data;bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
     if(frames>r->playbackScratch.size()/2){r->capture->ReleaseBuffer(frames);failed=true;break;}
-    eqPlayback.Update(r->inputRate);eqRecording.Update(r->inputRate);bool eqPlay=gEqPlayback.load(std::memory_order_relaxed),eqRecord=gEqRecording.load(std::memory_order_relaxed);
-    for(UINT32 i=0;i<frames;i++){float l=silent?0.0f:src[i*2],rr=silent?0.0f:src[i*2+1],pl,pr,rl,rrr;eqPlayback.Process(l,rr,pl,pr);eqRecording.Process(l,rr,rl,rrr);r->playbackScratch[i*2]=eqPlay?pl:l;r->playbackScratch[i*2+1]=eqPlay?pr:rr;r->recordScratch[i*2]=eqRecord?rl:l;r->recordScratch[i*2+1]=eqRecord?rrr:rr;}
-    QueueRecording(r,eqRecord?r->recordScratch.data():src,frames,eqRecord?false:silent);
+    eqPlayback.Update(r->inputRate,frames);eqRecording.Update(r->inputRate,frames);bool eqPlay=gEqPlayback.load(std::memory_order_relaxed),eqRecord=gEqRecording.load(std::memory_order_relaxed);
+    for(UINT32 i=0;i<frames;i++){float l=silent?0.0f:src[i*2],rr=silent?0.0f:src[i*2+1],pl,pr,rl,rrr;eqPlayback.Process(l,rr,pl,pr,eqPlay);eqRecording.Process(l,rr,rl,rrr,eqRecord);r->playbackScratch[i*2]=pl;r->playbackScratch[i*2+1]=pr;r->recordScratch[i*2]=rl;r->recordScratch[i*2+1]=rrr;}
+    QueueRecording(r,r->recordScratch.data(),frames,false);
     const float* routed=r->playbackScratch.data();
     for(UINT32 i=0;i<frames;i++) {uint64_t next=wr+1;uint64_t oldest=rd>(double)kCenter?(uint64_t)rd-kCenter:0;if(next-oldest<cap){ring[(wr%cap)*2]=routed[i*2];ring[(wr%cap)*2+1]=routed[i*2+1];wr=next;} }
     if(FAILED(r->capture->ReleaseBuffer(frames))){failed=true;break;} if(FAILED(r->capture->GetNextPacketSize(&packets))){failed=true;break;}
@@ -209,11 +209,11 @@ bool StartRoute(const std::wstring& inputId,const std::wstring& outputId,int buf
  h=r->outClient->GetBufferSize(&r->outFrames);if(FAILED(h)||!r->outFrames){error=L"WASAPI-Puffergröße konnte nicht ermittelt werden.";return false;}
  h=r->inClient->GetBufferSize(&r->inFrames);if(FAILED(h)){error=L"Aufnahmepuffergröße konnte nicht ermittelt werden.";return false;}
  r->playbackScratch.resize((size_t)r->inFrames*2);r->recordScratch.resize((size_t)r->inFrames*2);
- r->inClient->GetStreamLatency(&r->inLatency);r->outClient->GetStreamLatency(&r->outLatency);
+ r->inLatencyValid=SUCCEEDED(r->inClient->GetStreamLatency(&r->inLatency));r->outLatencyValid=SUCCEEDED(r->outClient->GetStreamLatency(&r->outLatency));
  BYTE* initial=nullptr;h=r->render->GetBuffer(r->outFrames,&initial);if(FAILED(h)){error=L"Wiedergabepuffer konnte nicht vorbereitet werden.";return false;}
  h=r->render->ReleaseBuffer(r->outFrames,AUDCLNT_BUFFERFLAGS_SILENT);if(FAILED(h)){error=L"Wiedergabepuffer konnte nicht freigegeben werden.";return false;}
  h=r->outClient->Start();if(FAILED(h)){error=L"Wiedergabe konnte nicht starten.";return false;}h=r->inClient->Start();if(FAILED(h)){r->outClient->Stop();error=L"Aufnahme konnte nicht starten.";return false;}
- gRunning=true;r->worker=std::thread(Worker,r.get());std::wstringstream s;s<<L"Aktiv · WASAPI Shared · Float32 Stereo · Eingang "<<r->inputRate<<L" Hz -> Ausgang "<<r->outputRate<<L" Hz"<<(r->inputRate==r->outputRate?L" (gleiche Rate)":L" (Resampling aktiv)")<<L" · angefordert "<<bufferMs<<L" ms · Puffer Capture/Render "<<r->inFrames<<L"/"<<r->outFrames<<L" Frames ("<<(1000.0*r->inFrames/r->inputRate)<<L"/"<<(1000.0*r->outFrames/r->outputRate)<<L" ms) · WASAPI-Latenz gemeldet "<<(r->inLatency/10000.0)<<L"/"<<(r->outLatency/10000.0)<<L" ms";status=s.str();g=std::move(r);return true;
+ gRunning=true;r->worker=std::thread(Worker,r.get());std::wstringstream s;s<<L"Aktiv · WASAPI Shared · Float32 Stereo · Eingang "<<r->inputRate<<L" Hz -> Ausgang "<<r->outputRate<<L" Hz"<<(r->inputRate==r->outputRate?L" (gleiche Rate)":L" (Resampling aktiv)")<<L" · angefordert "<<bufferMs<<L" ms · Puffer Capture/Render "<<r->inFrames<<L"/"<<r->outFrames<<L" Frames ("<<(1000.0*r->inFrames/r->inputRate)<<L"/"<<(1000.0*r->outFrames/r->outputRate)<<L" ms) · WASAPI GetStreamLatency Capture/Render ";if(r->inLatencyValid)s<<(r->inLatency/10000.0)<<L"/";else s<<L"n/a/";if(r->outLatencyValid)s<<(r->outLatency/10000.0)<<L" ms";else s<<L"n/a ms";status=s.str();g=std::move(r);return true;
 }void StopRoute(){if(!g)return;
  if(g->currentRecorder){auto st=g->currentRecorder->state.load();if(st==RecordState::Starting||st==RecordState::Recording)g->currentRecorder->state=RecordState::Stopping;g->currentRecorder->accepting=false;}
  gRunning=false;SetEvent(g->stopEvent);if(g->worker.joinable())g->worker.join();

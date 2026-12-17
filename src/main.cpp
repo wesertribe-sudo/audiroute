@@ -13,6 +13,7 @@
 namespace {
 constexpr int ID_IN=1001,ID_OUT=1002,ID_REFRESH=1003,ID_START=1004,ID_STOP=1005,ID_INFO=1006,ID_BUFFER=1007,ID_STATUS=1008,ID_RECORD=1009,ID_RESAMPLE=1010,ID_EQ_PLAY=1011,ID_EQ_RECORD=1012;
 HWND win,cin,cout,info,statusText,recordText,bufferBox,resampleCheck,startButton,stopButton,recordButton,eqCurve,eqInfo,eqPlayCheck,eqRecordCheck;
+HFONT uiFont=nullptr,headerFont=nullptr;HBRUSH appBrush=nullptr;
 std::vector<AudioDevice> inputs,outputs;
 std::wstring activeStatus;
 int selectedEqBand=0,dragEqBand=-1;
@@ -39,6 +40,7 @@ LRESULT CALLBACK EqProc(HWND h,UINT m,WPARAM w,LPARAM l){
  case WM_MOUSEWHEEL:{auto b=GetEqBand(selectedEqBand);double step=std::pow(1.12,(double)GET_WHEEL_DELTA_WPARAM(w)/WHEEL_DELTA);b.q=(float)std::clamp((double)b.q*step,0.3,10.0);SetEqBand(selectedEqBand,b);UpdateEqInfo();return 0;}
  }return DefWindowProcW(h,m,w,l);
 }
+BOOL CALLBACK ApplyUiFont(HWND child,LPARAM font){SendMessageW(child,WM_SETFONT,(WPARAM)font,TRUE);return TRUE;}
 void UpdateRecordingUi(){
  if(!recordButton)return;RecordState s=GetRecordState();bool active=RouteRunning();std::wstring label,button;
  switch(s){
@@ -76,29 +78,40 @@ void Start(){auto i=Selected(cin,inputs),o=Selected(cout,outputs);if(i.empty()||
  int sel=(int)SendMessageW(bufferBox,CB_GETCURSEL,0,0);int ms=sel==0?5:sel==1?10:20;bool resample=SendMessageW(resampleCheck,BM_GETCHECK,0,0)==BST_CHECKED;std::wstring s,e;if(StartRoute(i,o,ms,resample,s,e)){activeStatus=s;SetStatus(s);}else{activeStatus.clear();MessageBoxW(win,e.c_str(),L"Audio konnte nicht gestartet werden",MB_ICONERROR);SetStatus(L"Inaktiv · "+e);}UpdateRecordingUi();}
 LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:{
   auto label=[&](const wchar_t*t,int x,int y,int width){CreateWindowW(L"STATIC",t,WS_CHILD|WS_VISIBLE,x,y,width,22,h,nullptr,nullptr,nullptr);};
-  label(L"Audioeingang (Aufnahmegerät / Line-In)",18,16,430);cin=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|WS_VSCROLL,18,40,520,260,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_IN)),nullptr,nullptr);
-  label(L"Audioausgang (Wiedergabegerät)",18,82,430);cout=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|WS_VSCROLL,18,106,520,260,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_OUT)),nullptr,nullptr);
-  CreateWindowW(L"BUTTON",L"Aktualisieren",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,18,150,120,30,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_REFRESH)),nullptr,nullptr);
-  label(L"Puffer-Anforderung",160,154,150);bufferBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,300,150,100,140,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_BUFFER)),nullptr,nullptr);
+  HWND titleText=CreateWindowW(L"STATIC",L"AUDIO ROUTER",WS_CHILD|WS_VISIBLE|SS_LEFT,18,12,400,30,h,nullptr,nullptr,nullptr);
+  CreateWindowW(L"STATIC",L"Eingang überwachen, formen und aufnehmen",WS_CHILD|WS_VISIBLE|SS_LEFT,20,43,500,20,h,nullptr,nullptr,nullptr);
+  CreateWindowW(L"BUTTON",L"GERÄTE",WS_CHILD|WS_VISIBLE|BS_GROUPBOX,10,66,688,184,h,nullptr,nullptr,nullptr);
+  label(L"Audioeingang · Mikrofon, Line-In oder Interface",22,82,600);cin=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|WS_VSCROLL,22,105,660,250,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_IN)),nullptr,nullptr);
+  label(L"Audioausgang",22,143,300);cout=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST|WS_VSCROLL,22,166,660,250,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_OUT)),nullptr,nullptr);
+  CreateWindowW(L"BUTTON",L"Aktualisieren",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,22,211,118,30,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_REFRESH)),nullptr,nullptr);
+  label(L"Puffer",158,215,70);bufferBox=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|CBS_DROPDOWNLIST,218,211,100,140,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_BUFFER)),nullptr,nullptr);
   for(auto t:{L"5 ms",L"10 ms",L"20 ms"})SendMessageW(bufferBox,CB_ADDSTRING,0,(LPARAM)t);SendMessageW(bufferBox,CB_SETCURSEL,1,0);
-  resampleCheck=CreateWindowW(L"BUTTON",L"Samplerraten wandeln",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,405,152,155,28,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RESAMPLE)),nullptr,nullptr);SendMessageW(resampleCheck,BM_SETCHECK,BST_CHECKED,0);
-  startButton=CreateWindowW(L"BUTTON",L"Start",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,18,196,100,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_START)),nullptr,nullptr);stopButton=CreateWindowW(L"BUTTON",L"Stopp",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,130,196,100,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STOP)),nullptr,nullptr);recordButton=CreateWindowW(L"BUTTON",L"Aufnahme …",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,244,196,170,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RECORD)),nullptr,nullptr);
-  label(L"Formatinformation",18,246,250);info=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL,18,270,520,116,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_INFO)),nullptr,nullptr);
-  statusText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,395,548,30,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)),nullptr,nullptr);recordText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,428,548,24,h,nullptr,nullptr,nullptr);
-  label(L"7-Band-Equalizer · Punkte ziehen: Frequenz und Gain · Mausrad: Bandbreite",18,460,545);
-  eqPlayCheck=CreateWindowW(L"BUTTON",L"EQ auf Wiedergabe",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,18,482,170,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_PLAY)),nullptr,nullptr);
-  eqRecordCheck=CreateWindowW(L"BUTTON",L"EQ auf Aufnahme",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,194,482,170,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_RECORD)),nullptr,nullptr);
-  eqInfo=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,506,548,20,h,nullptr,nullptr,nullptr);
-  eqCurve=CreateWindowW(L"AudioRouterEqCurve",L"",WS_CHILD|WS_VISIBLE,18,528,548,166,h,nullptr,GetModuleHandleW(nullptr),nullptr);SetEqDestinations(false,false);UpdateEqInfo();Refresh();return 0;}
+  resampleCheck=CreateWindowW(L"BUTTON",L"Abweichende Raten wandeln",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,332,213,220,26,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RESAMPLE)),nullptr,nullptr);SendMessageW(resampleCheck,BM_SETCHECK,BST_CHECKED,0);
+  startButton=CreateWindowW(L"BUTTON",L"Start",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,22,259,112,38,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_START)),nullptr,nullptr);stopButton=CreateWindowW(L"BUTTON",L"Stopp",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,146,259,112,38,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STOP)),nullptr,nullptr);recordButton=CreateWindowW(L"BUTTON",L"Aufnahme …",WS_CHILD|WS_VISIBLE|BS_OWNERDRAW,270,259,176,38,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RECORD)),nullptr,nullptr);
+  CreateWindowW(L"BUTTON",L"AUDIOFORMAT UND STATUS",WS_CHILD|WS_VISIBLE|BS_GROUPBOX,10,307,688,180,h,nullptr,nullptr,nullptr);
+  label(L"Geräteformate",22,323,260);info=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL,22,346,660,104,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_INFO)),nullptr,nullptr);
+  statusText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,22,453,660,20,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)),nullptr,nullptr);recordText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,22,470,660,16,h,nullptr,nullptr,nullptr);
+  CreateWindowW(L"BUTTON",L"LIVE EQUALIZER",WS_CHILD|WS_VISIBLE|BS_GROUPBOX,10,493,688,300,h,nullptr,nullptr,nullptr);
+  label(L"7 parametrische Bänder · Punkt ziehen: Frequenz/Gain · Mausrad: Q",22,509,620);
+  eqPlayCheck=CreateWindowW(L"BUTTON",L"EQ auf Wiedergabe",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,22,534,180,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_PLAY)),nullptr,nullptr);
+  eqRecordCheck=CreateWindowW(L"BUTTON",L"EQ auf Aufnahme",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,216,534,180,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_RECORD)),nullptr,nullptr);
+  eqInfo=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,22,560,660,20,h,nullptr,nullptr,nullptr);
+  eqCurve=CreateWindowW(L"AudioRouterEqCurve",L"",WS_CHILD|WS_VISIBLE,22,584,660,196,h,nullptr,GetModuleHandleW(nullptr),nullptr);SetEqDestinations(false,false);UpdateEqInfo();Refresh();EnumChildWindows(h,ApplyUiFont,(LPARAM)uiFont);SendMessageW(titleText,WM_SETFONT,(WPARAM)headerFont,TRUE);return 0;}
  case WM_COMMAND: switch(LOWORD(w)){case ID_REFRESH:Refresh();return 0;case ID_START:Start();return 0;case ID_STOP:StopRoute();activeStatus.clear();SetStatus(L"Inaktiv · gestoppt");UpdateRecordingUi();return 0;case ID_RECORD:ToggleRecording();return 0;case ID_EQ_PLAY:case ID_EQ_RECORD:SetEqDestinations(SendMessageW(eqPlayCheck,BM_GETCHECK,0,0)==BST_CHECKED,SendMessageW(eqRecordCheck,BM_GETCHECK,0,0)==BST_CHECKED);return 0;case ID_IN:case ID_OUT:if(HIWORD(w)==CBN_SELCHANGE)UpdateInfo();return 0;}break;
+ case WM_ERASEBKGND:{RECT rc;GetClientRect(h,&rc);FillRect((HDC)w,&rc,appBrush);return 1;}
+ case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{HDC dc=(HDC)w;SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(34,45,62));return (LRESULT)appBrush;}
+ case WM_CTLCOLOREDIT:{HDC dc=(HDC)w;SetBkColor(dc,RGB(255,255,255));SetTextColor(dc,RGB(35,45,60));return (LRESULT)GetStockObject(WHITE_BRUSH);}
+ case WM_CTLCOLORLISTBOX:{HDC dc=(HDC)w;SetBkColor(dc,RGB(255,255,255));SetTextColor(dc,RGB(35,45,60));return (LRESULT)GetStockObject(WHITE_BRUSH);}
+ case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;COLORREF fill=RGB(232,237,244),text=RGB(40,52,68);if(d->CtlID==ID_START){fill=RGB(37,99,235);text=RGB(255,255,255);}else if(d->CtlID==ID_RECORD){fill=RGB(15,118,110);text=RGB(255,255,255);}if(d->itemState&ODS_DISABLED){fill=RGB(220,224,230);text=RGB(125,132,142);}HBRUSH b=CreateSolidBrush(fill);HPEN p=CreatePen(PS_SOLID,1,fill);HBRUSH ob=(HBRUSH)SelectObject(d->hDC,b);HPEN op=(HPEN)SelectObject(d->hDC,p);RoundRect(d->hDC,d->rcItem.left+1,d->rcItem.top+1,d->rcItem.right-1,d->rcItem.bottom-1,8,8);SelectObject(d->hDC,ob);SelectObject(d->hDC,op);DeleteObject(b);DeleteObject(p);SetBkMode(d->hDC,TRANSPARENT);SetTextColor(d->hDC,text);wchar_t caption[128]{};GetWindowTextW(d->hwndItem,caption,128);DrawTextW(d->hDC,caption,-1,&d->rcItem,DT_CENTER|DT_VCENTER|DT_SINGLELINE);return TRUE;}
  case WM_DEVICECHANGE:if(w==DBT_DEVNODES_CHANGED){SetStatus(L"Geräteänderung erkannt · Aktualisieren drücken");}return 0;
  case WM_TIMER:if(w==1){if(!activeStatus.empty()&&!RouteRunning()){StopRoute();activeStatus.clear();SetStatus(L"Stream abgebrochen · Gerät getrennt oder WASAPI-Fehler; Aktualisieren und erneut auswählen.");}UpdateRecordingUi();}return 0;
- case WM_DESTROY:StopRoute();PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
+ case WM_DESTROY:StopRoute();if(uiFont)DeleteObject(uiFont);if(headerFont)DeleteObject(headerFont);if(appBrush)DeleteObject(appBrush);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 }
 int WINAPI wWinMain(HINSTANCE inst,HINSTANCE, PWSTR,int show){
  CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);INITCOMMONCONTROLSEX c{sizeof(c),ICC_STANDARD_CLASSES};InitCommonControlsEx(&c);
+ uiFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");headerFont=CreateFontW(-25,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");appBrush=CreateSolidBrush(RGB(245,247,251));
  WNDCLASSW eqwc{};eqwc.lpfnWndProc=EqProc;eqwc.hInstance=inst;eqwc.lpszClassName=L"AudioRouterEqCurve";eqwc.hCursor=LoadCursorW(nullptr,IDC_CROSS);eqwc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&eqwc);
- WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=inst;wc.lpszClassName=L"LineMonitorWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&wc);
-  win=CreateWindowW(wc.lpszClassName,L"Audio Router · WASAPI",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,600,740,nullptr,nullptr,inst,nullptr);SetTimer(win,1,500,nullptr);ShowWindow(win,show);
+ WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=inst;wc.lpszClassName=L"LineMonitorWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=appBrush;RegisterClassW(&wc);
+  win=CreateWindowW(wc.lpszClassName,L"Audio Router · WASAPI",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,720,840,nullptr,nullptr,inst,nullptr);SetTimer(win,1,500,nullptr);ShowWindow(win,show);
  MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}CoUninitialize();return (int)msg.wParam;
 }
