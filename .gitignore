@@ -1,0 +1,8 @@
+/build/
+/out/
+*.obj
+*.pdb
+*.tlog/
+LineMonitor.exe
+LineMonitor-Aufnahme.exe
+LineMonitor-Aufnahme-neu.exe
