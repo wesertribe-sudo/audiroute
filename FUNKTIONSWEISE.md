@@ -84,7 +84,7 @@ Der Limiter ist unabhängig für **Wiedergabe** und **Aufnahme** aktivierbar. Be
 
 Die Regler sind:
 
-Die Regler und wichtigen Auswahlfelder besitzen Hover-Erklärungen: Halte den Mauszeiger kurz auf einem Bedienelement, um dessen Funktion und Auswirkungen zu sehen. Bei den Limiter-Reglern erläutert der Hinweis insbesondere Threshold, Attack, Release, Lookahead und Ceiling.
+Unten links befindet sich das feste Feld **Hover-Hilfe**. Bewege den Mauszeiger über einen Regler oder eine Auswahl, um dort die Erklärung zu sehen. Bei den Limiter-Reglern erläutert der Text insbesondere Threshold, Attack, Release, Lookahead und Ceiling.
 
 - **Input gain:** −12 bis +18 dB vor der Erkennung.
 - **Threshold:** −36 bis 0 dBFS; oberhalb der Schwelle setzt die Kompressionskennlinie ein.
