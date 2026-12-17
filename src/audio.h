@@ -30,6 +30,7 @@ EqBandSettings GetEqBand(int band);
 float GetEqResponseDb(float frequencyHz, int sampleRate);
 int GetEqDisplayRate();
 void SetLimiterDestinations(bool playback, bool recording);
+void ResetLimiterSettings();
 void SetLimiterSettings(LimiterSettings settings);
 LimiterSettings GetLimiterSettings();
 float GetLimiterReduction(bool recording);

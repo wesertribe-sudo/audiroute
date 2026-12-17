@@ -13,6 +13,7 @@
 namespace {
 constexpr int ID_IN=1001,ID_OUT=1002,ID_REFRESH=1003,ID_START=1004,ID_STOP=1005,ID_INFO=1006,ID_BUFFER=1007,ID_STATUS=1008,ID_RECORD=1009,ID_RESAMPLE=1010,ID_EQ_PLAY=1011,ID_EQ_RECORD=1012,ID_LIM_PLAY=1013,ID_LIM_RECORD=1014,ID_LIM_INPUT=1020,ID_LIM_THRESHOLD=1021,ID_LIM_CEILING=1022,ID_LIM_ATTACK=1023,ID_LIM_RELEASE=1024,ID_LIM_LOOKAHEAD=1025,ID_LIM_KNEE=1026,ID_LIM_OUTPUT=1027,ID_LIM_RATIO=1028;
 HWND win,cin,cout,info,statusText,recordText,bufferBox,resampleCheck,startButton,stopButton,recordButton,eqCurve,eqInfo,eqDescription,meterDescription,eqPlayCheck,eqRecordCheck,limPlayCheck,limRecordCheck,limiterMeter,levelMeter,deviceGroup,statusGroup,eqGroup,limiterGroup,levelGroup;
+HWND tooltips=nullptr;
 HWND limSliders[9]{},limLabels[9]{};
 HFONT uiFont=nullptr,headerFont=nullptr;HBRUSH appBrush=nullptr;
 std::vector<AudioDevice> inputs,outputs;
@@ -21,8 +22,11 @@ int selectedEqBand=0,dragEqBand=-1;
 enum LimIndex {LIM_INPUT,LIM_THRESHOLD,LIM_CEILING,LIM_ATTACK,LIM_RELEASE,LIM_LOOKAHEAD,LIM_KNEE,LIM_OUTPUT,LIM_RATIO};
 int LimSliderId(int i){constexpr int ids[]={ID_LIM_INPUT,ID_LIM_THRESHOLD,ID_LIM_CEILING,ID_LIM_ATTACK,ID_LIM_RELEASE,ID_LIM_LOOKAHEAD,ID_LIM_KNEE,ID_LIM_OUTPUT,ID_LIM_RATIO};return ids[i];}
 void UpdateLimiterUi(){LimiterSettings s=GetLimiterSettings();int values[]={int(std::lround(s.inputDb+12)),int(std::lround(s.thresholdDb+36)),int(std::lround(s.ceilingDb+12)),int(std::lround(s.attackMs*10)),int(std::lround(s.releaseMs)),int(std::lround(s.lookaheadMs*10)),int(std::lround(s.kneeDb*10)),int(std::lround(s.outputDb+12)),int(std::lround(s.ratio*10))};const wchar_t* names[]={L"Input gain",L"Threshold",L"Ceiling",L"Attack",L"Release",L"Lookahead",L"Soft knee",L"Output gain",L"Ratio"};for(int i=0;i<9;i++){if(limSliders[i])SendMessageW(limSliders[i],TBM_SETPOS,TRUE,values[i]);if(limLabels[i]){wchar_t text[80];switch(i){case LIM_INPUT:swprintf_s(text,L"%s  %.1f dB",names[i],s.inputDb);break;case LIM_THRESHOLD:swprintf_s(text,L"%s  %.1f dB",names[i],s.thresholdDb);break;case LIM_CEILING:swprintf_s(text,L"%s  %.1f dBFS",names[i],s.ceilingDb);break;case LIM_ATTACK:swprintf_s(text,L"%s  %.1f ms",names[i],s.attackMs);break;case LIM_RELEASE:swprintf_s(text,L"%s  %.0f ms",names[i],s.releaseMs);break;case LIM_LOOKAHEAD:swprintf_s(text,L"%s  %.1f ms",names[i],s.lookaheadMs);break;case LIM_KNEE:swprintf_s(text,L"%s  %.1f dB",names[i],s.kneeDb);break;case LIM_RATIO:swprintf_s(text,L"%s  %.1f:1",names[i],s.ratio);break;default:swprintf_s(text,L"%s  %.1f dB",names[i],s.outputDb);break;}SetWindowTextW(limLabels[i],text);}}}
+void UpdateLimiterMeterUi(){if(!limiterMeter)return;bool playback=SendMessageW(limPlayCheck,BM_GETCHECK,0,0)==BST_CHECKED,recording=SendMessageW(limRecordCheck,BM_GETCHECK,0,0)==BST_CHECKED;wchar_t text[96]{};if(!playback&&!recording)swprintf_s(text,L"Limiter AUS · Standardwerte");else if(playback&&recording)swprintf_s(text,L"P AN %.1f dB · A AN %.1f dB",GetLimiterReduction(false),GetLimiterReduction(true));else if(playback)swprintf_s(text,L"P AN %.1f dB · A AUS",GetLimiterReduction(false));else swprintf_s(text,L"P AUS · A AN %.1f dB",GetLimiterReduction(true));SetWindowTextW(limiterMeter,text);}
 void ReadLimiterSliders(){LimiterSettings s{};s.inputDb=(float)SendMessageW(limSliders[LIM_INPUT],TBM_GETPOS,0,0)-12.0f;s.thresholdDb=(float)SendMessageW(limSliders[LIM_THRESHOLD],TBM_GETPOS,0,0)-36.0f;s.ceilingDb=(float)SendMessageW(limSliders[LIM_CEILING],TBM_GETPOS,0,0)-12.0f;s.attackMs=(float)SendMessageW(limSliders[LIM_ATTACK],TBM_GETPOS,0,0)/10.0f;s.releaseMs=(float)SendMessageW(limSliders[LIM_RELEASE],TBM_GETPOS,0,0);s.lookaheadMs=(float)SendMessageW(limSliders[LIM_LOOKAHEAD],TBM_GETPOS,0,0)/10.0f;s.kneeDb=(float)SendMessageW(limSliders[LIM_KNEE],TBM_GETPOS,0,0)/10.0f;s.outputDb=(float)SendMessageW(limSliders[LIM_OUTPUT],TBM_GETPOS,0,0)-12.0f;s.ratio=(float)SendMessageW(limSliders[LIM_RATIO],TBM_GETPOS,0,0)/10.0f;SetLimiterSettings(s);UpdateLimiterUi();}
 void Place(HWND control,int x,int y,int width,int height){if(control)SetWindowPos(control,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);}
+void AddToolTip(HWND control,const wchar_t* text){if(!tooltips||!control)return;TOOLINFOW ti{};ti.cbSize=sizeof(ti);ti.uFlags=TTF_IDISHWND;ti.hwnd=win;ti.uId=(UINT_PTR)control;ti.lpszText=const_cast<LPWSTR>(text);SendMessageW(tooltips,TTM_ADDTOOLW,0,(LPARAM)&ti);}
+void RelayToolTipEvent(const MSG& msg){if(!tooltips)return;switch(msg.message){case WM_MOUSEMOVE:case WM_NCMOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:case WM_RBUTTONDOWN:case WM_RBUTTONUP:SendMessageW(tooltips,TTM_RELAYEVENT,0,(LPARAM)&msg);break;}}
 void LayoutUi(HWND h){if(!cin)return;RECT rc{};GetClientRect(h,&rc);int width=std::max(1240,(int)rc.right),height=std::max(950,(int)rc.bottom);int leftW=(width-30)/2,rightX=leftW+20,rightW=width-rightX-10;int extra=std::max(0,height-961);int eqH=335+extra*45/100,limH=340+extra*35/100,eqY=68,limY=eqY+eqH+10,meterY=limY+limH+10,meterH=std::max(171,height-27-meterY);
  Place(deviceGroup,10,68,leftW,235);Place(statusGroup,10,314,leftW,std::max(620,height-341));Place(cin,22,106,leftW-34,250);Place(cout,22,165,leftW-34,250);Place(info,22,354,leftW-34,std::max(180,(314+std::max(620,height-341)-134)-362));Place(statusText,22,314+std::max(620,height-341)-134,leftW-34,42);Place(recordText,22,314+std::max(620,height-341)-85,leftW-34,65);int resampleWidth=std::max(180,leftW-340);Place(resampleCheck,316,208,resampleWidth,24);
  Place(eqGroup,rightX,eqY,rightW,eqH);Place(eqDescription,rightX+14,84,rightW-28,22);Place(eqPlayCheck,rightX+14,110,180,24);Place(eqRecordCheck,rightX+210,110,180,24);Place(eqInfo,rightX+14,136,rightW-34,20);Place(eqCurve,rightX+14,159,rightW-28,std::max(180,eqH-103));
@@ -95,7 +99,7 @@ void Refresh(){
 }
 void Start(){auto i=Selected(cin,inputs),o=Selected(cout,outputs);if(i.empty()||o.empty()){MessageBoxW(win,L"Bitte einen Audioeingang und -ausgang auswählen.",L"Line Monitor",MB_ICONWARNING);return;}
  int sel=(int)SendMessageW(bufferBox,CB_GETCURSEL,0,0);int ms=sel==0?5:sel==1?10:20;bool resample=SendMessageW(resampleCheck,BM_GETCHECK,0,0)==BST_CHECKED;std::wstring s,e;if(StartRoute(i,o,ms,resample,s,e)){activeStatus=s;SetStatus(s);}else{activeStatus.clear();MessageBoxW(win,e.c_str(),L"Audio konnte nicht gestartet werden",MB_ICONERROR);SetStatus(L"Inaktiv · "+e);}UpdateRecordingUi();}
-LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:{
+LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:{win=h;
   auto label=[&](const wchar_t*t,int x,int y,int width){return CreateWindowW(L"STATIC",t,WS_CHILD|WS_VISIBLE,x,y,width,22,h,nullptr,nullptr,nullptr);};
   HWND titleText=CreateWindowW(L"STATIC",L"AUDIO ROUTER",WS_CHILD|WS_VISIBLE|SS_LEFT,18,12,400,30,h,nullptr,nullptr,nullptr);
   CreateWindowW(L"STATIC",L"Eingang überwachen, formen und aufnehmen",WS_CHILD|WS_VISIBLE|SS_LEFT,20,43,500,20,h,nullptr,nullptr,nullptr);
@@ -125,7 +129,36 @@ LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:
   levelGroup=CreateWindowW(L"BUTTON",L"PEGEL UND MASTERING",WS_CHILD|WS_VISIBLE|BS_GROUPBOX,620,763,634,171,h,nullptr,nullptr,nullptr);
   meterDescription=label(L"Stereo-Peak und paketgemittelter RMS-Pegel, dBFS (kein LUFS-Meter)",634,779,600);
   levelMeter=CreateWindowW(L"AudioRouterLevelMeter",L"",WS_CHILD|WS_VISIBLE,634,801,606,123,h,nullptr,GetModuleHandleW(nullptr),nullptr);
-  SetEqDestinations(false,false);SetLimiterDestinations(false,false);UpdateEqInfo();UpdateLimiterUi();Refresh();LayoutUi(h);EnumChildWindows(h,ApplyUiFont,(LPARAM)uiFont);SendMessageW(titleText,WM_SETFONT,(WPARAM)headerFont,TRUE);return 0;}
+  tooltips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_BALLOON,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,h,nullptr,GetModuleHandleW(nullptr),nullptr);
+  if(tooltips){SendMessageW(tooltips,TTM_SETMAXTIPWIDTH,0,380);SendMessageW(tooltips,TTM_SETDELAYTIME,TTDT_INITIAL,450);SendMessageW(tooltips,TTM_ACTIVATE,TRUE,0);
+   AddToolTip(cin,L"Audioquelle wählen. Line-In wird angezeigt, wenn Windows und der installierte Treiber ihn als Aufnahmegerät bereitstellen.");
+   AddToolTip(cout,L"Wiedergabeziel unabhängig vom Eingang wählen. Im WASAPI-Shared-Modus kann Windows den Ton mit Discord und anderen Apps mischen.");
+   AddToolTip(GetDlgItem(h,ID_REFRESH),L"Erfasst die aktuell aktiven Windows-Audioendpunkte erneut. Eine laufende Verbindung wird dabei beendet.");
+   AddToolTip(bufferBox,L"Angeforderte Shared-Mode-Pufferdauer. Kleinere Werte können die Verzögerung verringern, erhöhen aber die Gefahr von Knacksern; Treiber können andere Puffer verwenden.");
+   AddToolTip(resampleCheck,L"Erlaubt unterschiedliche, von den Geräten unterstützte Eingangs- und Ausgangsraten. Bei Bedarf wandelt ein 64-Tap-FIR-Filter um; das ist nicht bitperfekt. Ausgeschaltet wird eine gemeinsame Rate verlangt.");
+   AddToolTip(startButton,L"Öffnet die gewählten Aufnahme- und Wiedergabegeräte und startet das Echtzeit-Routing.");
+   AddToolTip(stopButton,L"Beendet die Audioverbindung. Eine aktive Aufnahme wird abgeschlossen und ihre WAV-Dateien finalisiert.");
+   AddToolTip(recordButton,L"Startet oder beendet die Aufnahme als Float32-Stereo-WAV. Lange Aufnahmen werden im Hintergrund in nummerierte Dateien geteilt.");
+   AddToolTip(eqPlayCheck,L"Wendet den parametrischen 7-Band-EQ nur auf den Wiedergabeweg an.");
+   AddToolTip(eqRecordCheck,L"Wendet den parametrischen 7-Band-EQ auf die separat gespeicherte Aufnahmekopie an.");
+   AddToolTip(eqCurve,L"Sieben parametrische Peaking-Filter. Punkte horizontal für Frequenz, vertikal für Gain ziehen; Mausrad über der Kurve ändert Q des ausgewählten Bands.");
+   AddToolTip(limPlayCheck,L"Aktiviert den Limiter im Wiedergabeweg. Lookahead und Gain-Regelung können den Pegel verändern und zusätzliche Verzögerung erzeugen.");
+   AddToolTip(limRecordCheck,L"Aktiviert den Limiter in der Aufnahmekopie. Die Einstellung ist unabhängig vom Limiter für die Wiedergabe.");
+   AddToolTip(limiterMeter,L"Zeigt für Wiedergabe (P) und Aufnahme (A), ob der Limiter aktiv ist und die Gain Reduction. Beim Start sind beide Wege aus; Standardwerte: Input 0 dB, Threshold -6 dBFS, Ceiling -1 dBFS, Attack 1 ms, Release 100 ms, Lookahead 3 ms, Knee 3 dB, Output 0 dB, Ratio 20:1.");
+   const wchar_t* tips[]={
+    L"Input gain: Vorverstärkung vor der Pegelerkennung. Mehr Gain lässt den Limiter früher eingreifen und kann Übersteuerung erzeugen.",
+    L"Threshold: Pegelschwelle in dBFS, ab der die Kompressionskennlinie reduziert. Ein niedrigerer Wert greift früher ein.",
+    L"Ceiling: Harte Obergrenze für digitale Samplewerte am bearbeiteten Ausgang. Kein True-Peak-Limiter; Zwischen-Sample-Spitzen sind nicht garantiert begrenzt.",
+    L"Attack: Zeitkonstante für das Absenken des Gains nach einer lauten Spitze. Kürzer schützt Transienten stärker, kann aber härter klingen.",
+    L"Release: Zeit, in der sich die Gain-Reduktion nach dem Pegelabfall erholt. Zu kurze Zeiten können hörbares Pumpen verursachen.",
+    L"Lookahead: Verzögert das bearbeitete Signal, damit der Detektor Spitzen vorab erkennt. Erhöht die Latenz dieses Limiter-Signalwegs.",
+    L"Soft knee: Breite des weichen Übergangs um den Threshold. Höhere Werte machen den Einsatz der Kompression allmählicher.",
+    L"Output gain: Pegeländerung nach der Gain-Reduktion. Zu viel Verstärkung kann das Ceiling erreichen und hörbar begrenzen.",
+    L"Ratio: Stärke der Pegelreduktion oberhalb des Thresholds. Höhere Verhältnisse verhalten sich stärker wie ein Limiter."};
+   for(int i=0;i<9;i++){AddToolTip(limLabels[i],tips[i]);AddToolTip(limSliders[i],tips[i]);}
+   AddToolTip(levelMeter,L"Stereo-IN-Pegel vor Klangbearbeitung und OUT-Pegel nach Wiedergabe-EQ, Sampleratenumwandlung und Limiter. Peak und RMS in dBFS; kein LUFS- oder True-Peak-Meter.");
+  }
+  SetEqDestinations(false,false);ResetLimiterSettings();SendMessageW(limPlayCheck,BM_SETCHECK,BST_UNCHECKED,0);SendMessageW(limRecordCheck,BM_SETCHECK,BST_UNCHECKED,0);UpdateEqInfo();UpdateLimiterUi();UpdateLimiterMeterUi();Refresh();LayoutUi(h);EnumChildWindows(h,ApplyUiFont,(LPARAM)uiFont);SendMessageW(titleText,WM_SETFONT,(WPARAM)headerFont,TRUE);return 0;}
  case WM_COMMAND: switch(LOWORD(w)){case ID_REFRESH:Refresh();return 0;case ID_START:Start();return 0;case ID_STOP:StopRoute();activeStatus.clear();SetStatus(L"Inaktiv · gestoppt");UpdateRecordingUi();return 0;case ID_RECORD:ToggleRecording();return 0;case ID_EQ_PLAY:case ID_EQ_RECORD:SetEqDestinations(SendMessageW(eqPlayCheck,BM_GETCHECK,0,0)==BST_CHECKED,SendMessageW(eqRecordCheck,BM_GETCHECK,0,0)==BST_CHECKED);return 0;case ID_LIM_PLAY:case ID_LIM_RECORD:SetLimiterDestinations(SendMessageW(limPlayCheck,BM_GETCHECK,0,0)==BST_CHECKED,SendMessageW(limRecordCheck,BM_GETCHECK,0,0)==BST_CHECKED);return 0;case ID_IN:case ID_OUT:if(HIWORD(w)==CBN_SELCHANGE)UpdateInfo();return 0;}break;
  case WM_HSCROLL:ReadLimiterSliders();return 0;
  case WM_SIZE:LayoutUi(h);return 0;
@@ -135,15 +168,15 @@ LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:
  case WM_CTLCOLORLISTBOX:{HDC dc=(HDC)w;SetBkColor(dc,RGB(255,255,255));SetTextColor(dc,RGB(35,45,60));return (LRESULT)GetStockObject(WHITE_BRUSH);}
  case WM_DRAWITEM:{auto d=(DRAWITEMSTRUCT*)l;COLORREF fill=RGB(232,237,244),text=RGB(40,52,68);if(d->CtlID==ID_START){fill=RGB(37,99,235);text=RGB(255,255,255);}else if(d->CtlID==ID_RECORD){fill=RGB(15,118,110);text=RGB(255,255,255);}if(d->itemState&ODS_DISABLED){fill=RGB(220,224,230);text=RGB(125,132,142);}HBRUSH b=CreateSolidBrush(fill);HPEN p=CreatePen(PS_SOLID,1,fill);HBRUSH ob=(HBRUSH)SelectObject(d->hDC,b);HPEN op=(HPEN)SelectObject(d->hDC,p);RoundRect(d->hDC,d->rcItem.left+1,d->rcItem.top+1,d->rcItem.right-1,d->rcItem.bottom-1,8,8);SelectObject(d->hDC,ob);SelectObject(d->hDC,op);DeleteObject(b);DeleteObject(p);SetBkMode(d->hDC,TRANSPARENT);SetTextColor(d->hDC,text);wchar_t caption[128]{};GetWindowTextW(d->hwndItem,caption,128);DrawTextW(d->hDC,caption,-1,&d->rcItem,DT_CENTER|DT_VCENTER|DT_SINGLELINE);return TRUE;}
  case WM_DEVICECHANGE:if(w==DBT_DEVNODES_CHANGED){SetStatus(L"Geräteänderung erkannt · Aktualisieren drücken");}return 0;
-  case WM_TIMER:if(w==1){if(!activeStatus.empty()&&!RouteRunning()){StopRoute();activeStatus.clear();SetStatus(L"Stream abgebrochen · Gerät getrennt oder WASAPI-Fehler; Aktualisieren und erneut auswählen.");}UpdateRecordingUi();if(limiterMeter){wchar_t meter[80];swprintf_s(meter,L"GR P/R %.1f / %.1f dB",GetLimiterReduction(false),GetLimiterReduction(true));SetWindowTextW(limiterMeter,meter);}}return 0;
- case WM_DESTROY:StopRoute();if(uiFont)DeleteObject(uiFont);if(headerFont)DeleteObject(headerFont);if(appBrush)DeleteObject(appBrush);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
+   case WM_TIMER:if(w==1){if(!activeStatus.empty()&&!RouteRunning()){StopRoute();activeStatus.clear();SetStatus(L"Stream abgebrochen · Gerät getrennt oder WASAPI-Fehler; Aktualisieren und erneut auswählen.");}UpdateRecordingUi();UpdateLimiterMeterUi();}return 0;
+ case WM_DESTROY:StopRoute();if(tooltips)DestroyWindow(tooltips);if(uiFont)DeleteObject(uiFont);if(headerFont)DeleteObject(headerFont);if(appBrush)DeleteObject(appBrush);PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 }
 int WINAPI wWinMain(HINSTANCE inst,HINSTANCE, PWSTR,int){
- CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);INITCOMMONCONTROLSEX c{sizeof(c),ICC_STANDARD_CLASSES|ICC_BAR_CLASSES};InitCommonControlsEx(&c);
+ CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);INITCOMMONCONTROLSEX c{sizeof(c),ICC_STANDARD_CLASSES|ICC_BAR_CLASSES|ICC_WIN95_CLASSES};InitCommonControlsEx(&c);
  uiFont=CreateFontW(-15,0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");headerFont=CreateFontW(-25,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH|FF_DONTCARE,L"Segoe UI");appBrush=CreateSolidBrush(RGB(245,247,251));
   WNDCLASSW eqwc{};eqwc.lpfnWndProc=EqProc;eqwc.hInstance=inst;eqwc.lpszClassName=L"AudioRouterEqCurve";eqwc.hCursor=LoadCursorW(nullptr,IDC_CROSS);eqwc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&eqwc);
   WNDCLASSW mwc{};mwc.lpfnWndProc=MeterProc;mwc.hInstance=inst;mwc.lpszClassName=L"AudioRouterLevelMeter";mwc.hCursor=LoadCursorW(nullptr,IDC_ARROW);mwc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&mwc);
  WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=inst;wc.lpszClassName=L"LineMonitorWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=appBrush;RegisterClassW(&wc);
    win=CreateWindowW(wc.lpszClassName,L"Audio Router · WASAPI",WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,CW_USEDEFAULT,1280,1000,nullptr,nullptr,inst,nullptr);SetTimer(win,1,500,nullptr);ShowWindow(win,SW_SHOWMAXIMIZED);
- MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}CoUninitialize();return (int)msg.wParam;
+ MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){RelayToolTipEvent(msg);TranslateMessage(&msg);DispatchMessageW(&msg);}CoUninitialize();return (int)msg.wParam;
 }

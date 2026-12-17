@@ -59,15 +59,15 @@ struct LimiterProcessor {
  void ResetStream(){head=tail=index=0;gain=1.0f;wet=0.0f;initialized=false;delayFrames=0.0;}
  void Update(int sampleRate,UINT32 frames){rate=sampleRate;LimiterSettings t{gLimiterSettings.inputDb.load(std::memory_order_relaxed),gLimiterSettings.thresholdDb.load(std::memory_order_relaxed),gLimiterSettings.ceilingDb.load(std::memory_order_relaxed),gLimiterSettings.attackMs.load(std::memory_order_relaxed),gLimiterSettings.releaseMs.load(std::memory_order_relaxed),gLimiterSettings.lookaheadMs.load(std::memory_order_relaxed),gLimiterSettings.kneeDb.load(std::memory_order_relaxed),gLimiterSettings.outputDb.load(std::memory_order_relaxed),gLimiterSettings.ratio.load(std::memory_order_relaxed)};if(!initialized){smooth=t;delayFrames=t.lookaheadMs*rate/1000.0;initialized=true;}else{float a=(float)(1.0-std::exp(-(double)frames/std::max(1.0,rate*0.05)));smooth.inputDb+=a*(t.inputDb-smooth.inputDb);smooth.thresholdDb+=a*(t.thresholdDb-smooth.thresholdDb);smooth.ceilingDb+=a*(t.ceilingDb-smooth.ceilingDb);smooth.attackMs+=a*(t.attackMs-smooth.attackMs);smooth.releaseMs+=a*(t.releaseMs-smooth.releaseMs);smooth.lookaheadMs+=a*(t.lookaheadMs-smooth.lookaheadMs);smooth.kneeDb+=a*(t.kneeDb-smooth.kneeDb);smooth.outputDb+=a*(t.outputDb-smooth.outputDb);smooth.ratio+=a*(t.ratio-smooth.ratio);delayFrames+=(smooth.lookaheadMs*rate/1000.0-delayFrames)*a;}
   smooth.inputDb=std::clamp(smooth.inputDb,-12.0f,18.0f);smooth.thresholdDb=std::clamp(smooth.thresholdDb,-36.0f,0.0f);smooth.ceilingDb=std::clamp(smooth.ceilingDb,-12.0f,0.0f);smooth.attackMs=std::clamp(smooth.attackMs,0.0f,20.0f);smooth.releaseMs=std::clamp(smooth.releaseMs,10.0f,500.0f);smooth.lookaheadMs=std::clamp(smooth.lookaheadMs,0.0f,10.0f);smooth.kneeDb=std::clamp(smooth.kneeDb,0.0f,12.0f);smooth.outputDb=std::clamp(smooth.outputDb,-12.0f,12.0f);smooth.ratio=std::clamp(smooth.ratio,2.0f,20.0f);
-  drive=(float)std::pow(10.0,smooth.inputDb/20.0);makeup=(float)std::pow(10.0,smooth.outputDb/20.0);ceiling=(float)std::pow(10.0,smooth.ceilingDb/20.0);attackCoeff=smooth.attackMs<=0.01f?0.0f:(float)std::exp(-1.0/(smooth.attackMs*0.001*rate));releaseCoeff=(float)std::exp(-1.0/(smooth.releaseMs*0.001*rate));wetStep=(float)(1.0-std::exp(-1.0/std::max(1.0,rate*0.02)));
+  drive=(float)std::pow(10.0,smooth.inputDb/20.0);makeup=(float)std::pow(10.0,smooth.outputDb/20.0);ceiling=(float)std::pow(10.0,smooth.ceilingDb/20.0);attackCoeff=smooth.attackMs<=0.01f?0.0f:(float)std::exp(-1.0/(smooth.attackMs*0.001*rate));releaseCoeff=(float)std::exp(-1.0/(smooth.releaseMs*0.001*rate));wetStep=(float)(1.0/std::max(1.0,rate*0.005));
  }
  void Process(float inL,float inR,float& outL,float& outR,bool enabled){if(!std::isfinite(inL))inL=0.0f;if(!std::isfinite(inR))inR=0.0f;const uint64_t n=index++;float xL=inL*drive,xR=inR*drive,peak=std::max(std::abs(xL),std::abs(xR));size_t slot=(size_t)(n%kLimiterDelayCapacity);left[slot]=xL;right[slot]=xR;
   while(tail>head&&peaks[(tail-1)%kLimiterDelayCapacity]<=peak)--tail;peaks[tail%kLimiterDelayCapacity]=peak;peakIndices[tail%kLimiterDelayCapacity]=n;++tail;
-  uint64_t look=(uint64_t)std::ceil(std::clamp(delayFrames,0.0,10.0*rate/1000.0));uint64_t first=n>look?n-look:0;while(head<tail&&peakIndices[head%kLimiterDelayCapacity]<first)++head;if(!enabled&&wet<1.0e-4f){wet=0.0f;gain=1.0f;outL=inL;outR=inR;return;}float detector=head<tail?peaks[head%kLimiterDelayCapacity]:peak;double db=20.0*std::log10(std::max(1.0e-12f,detector));double knee=smooth.kneeDb,threshold=smooth.thresholdDb,half=knee*0.5,reduction=0.0;
+  uint64_t look=(uint64_t)std::ceil(std::clamp(delayFrames,0.0,10.0*rate/1000.0));uint64_t first=n>look?n-look:0;while(head<tail&&peakIndices[head%kLimiterDelayCapacity]<first)++head;if(!enabled&&wet<=0.0f){gain=1.0f;outL=inL;outR=inR;return;}float detector=head<tail?peaks[head%kLimiterDelayCapacity]:peak;double db=20.0*std::log10(std::max(1.0e-12f,detector));double knee=smooth.kneeDb,threshold=smooth.thresholdDb,half=knee*0.5,reduction=0.0;
   double slope=1.0-1.0/smooth.ratio;if(knee<0.001){if(db>threshold)reduction=-(db-threshold)*slope;}else if(db>threshold+half)reduction=-(db-threshold)*slope;else if(db>threshold-half){double x=db-(threshold-half);reduction=-slope*x*x/(2.0*knee);}
   float wanted=(float)std::pow(10.0,reduction/20.0);float postMakeupPeak=detector*makeup;if(postMakeupPeak>ceiling)wanted=std::min(wanted,ceiling/postMakeupPeak);float coeff=wanted<gain?attackCoeff:releaseCoeff;gain=wanted+(gain-wanted)*coeff;
   double d=std::clamp(delayFrames,0.0,10.0*rate/1000.0);uint64_t whole=(uint64_t)d;double frac=d-whole;float delayedL=0,delayedR=0;if(n>=whole){uint64_t newer=n-whole;float l0=left[newer%kLimiterDelayCapacity],r0=right[newer%kLimiterDelayCapacity];if(frac>1e-6&&newer>0){float l1=left[(newer-1)%kLimiterDelayCapacity],r1=right[(newer-1)%kLimiterDelayCapacity];delayedL=(float)(l0+(l1-l0)*frac);delayedR=(float)(r0+(r1-r0)*frac);}else{delayedL=l0;delayedR=r0;}}
-  float limL=delayedL*gain*makeup,limR=delayedR*gain*makeup;limL=std::clamp(limL,-ceiling,ceiling);limR=std::clamp(limR,-ceiling,ceiling);float targetWet=enabled?1.0f:0.0f;wet+=wetStep*(targetWet-wet);outL=inL+(limL-inL)*wet;outR=inR+(limR-inR)*wet;if(enabled){outL=std::clamp(outL,-ceiling,ceiling);outR=std::clamp(outR,-ceiling,ceiling);}
+  float limL=delayedL*gain*makeup,limR=delayedR*gain*makeup;limL=std::clamp(limL,-ceiling,ceiling);limR=std::clamp(limR,-ceiling,ceiling);wet=enabled?std::min(1.0f,wet+wetStep):std::max(0.0f,wet-wetStep);outL=inL+(limL-inL)*wet;outR=inR+(limR-inR)*wet;if(enabled){outL=std::clamp(outL,-ceiling,ceiling);outR=std::clamp(outR,-ceiling,ceiling);}
  }
  float ReductionDb()const{return gain>1.0e-6f?std::max(0.0f,-20.0f*std::log10(gain)):120.0f;}
 };
@@ -147,14 +147,15 @@ void QueueRecording(Runtime* r,const float* src,UINT32 frames,bool silent){
 }
 void Worker(Runtime* r){
  HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED); (void)init;
- HANDLE handles[]={r->stopEvent,r->inEvent,r->outEvent,r->recordStopEvent}; constexpr size_t cap=16384;
+ // Prefer draining the render endpoint when both audio events are signalled.
+ HANDLE handles[]={r->stopEvent,r->outEvent,r->inEvent,r->recordStopEvent}; constexpr size_t cap=16384;
  float* ring=new(std::nothrow) float[cap*2]; if(!ring){Recorder* rec=r->recorder.load(std::memory_order_acquire);if(rec)rec->producerStopped.store(true,std::memory_order_release);gRunning=false;if(init==S_OK||init==S_FALSE)CoUninitialize();return;}
  EqProcessor eqPlayback,eqRecording;LimiterProcessor limiterPlayback,limiterRecording;Recorder* previousRecorder=nullptr;
- double rd=0.0; uint64_t wr=0; bool failed=false;
+ double rd=0.0; uint64_t wr=0; bool failed=false;float renderGate=0.0f;
  while(gRunning.load(std::memory_order_relaxed)){
   DWORD w=WaitForMultipleObjects(4,handles,FALSE,1000); if(w==WAIT_OBJECT_0)break;
   if(w==WAIT_FAILED||w==WAIT_TIMEOUT) {if(w==WAIT_FAILED)failed=true; if(failed)break; continue;}
-  if(w==WAIT_OBJECT_0+1){
+  if(w==WAIT_OBJECT_0+2){
    UINT32 packets=0; if(FAILED(r->capture->GetNextPacketSize(&packets))){failed=true;break;}
    while(packets){BYTE* data=nullptr;UINT32 frames=0;DWORD flags=0; if(FAILED(r->capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr))){failed=true;break;}
     const float* src=(const float*)data;bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
@@ -174,21 +175,22 @@ void Worker(Runtime* r){
    }
    if(failed)break;
   }
-  if(w==WAIT_OBJECT_0+2){
+  if(w==WAIT_OBJECT_0+1){
    UINT32 padding=0;if(FAILED(r->outClient->GetCurrentPadding(&padding))){failed=true;break;} UINT32 avail=r->outFrames-padding;
    if(avail){BYTE* dst=nullptr;if(FAILED(r->render->GetBuffer(avail,&dst))){failed=true;break;} float* out=(float*)dst;
      const double target=std::max(128.0,r->inputRate*r->bufferMs/1000.0+(r->inputRate==r->outputRate?0.0:(double)kCenter));const double nominalStep=(double)r->inputRate/r->outputRate;
     limiterPlayback.Update(r->outputRate,avail);bool limPlay=gLimiterPlayback.load(std::memory_order_relaxed);double outSumL=0,outSumR=0,outMaxL=0,outMaxR=0;
     for(UINT32 i=0;i<avail;i++){
-      float rawL=0.0f,rawR=0.0f;
+      float rawL=0.0f,rawR=0.0f;bool haveInput=false;
       if(r->inputRate==r->outputRate){
-       if(rd+1.0<wr){uint64_t a=(uint64_t)rd,b=a+1;double frac=rd-a;float l0=ring[(a%cap)*2],r0=ring[(a%cap)*2+1],l1=ring[(b%cap)*2],r1=ring[(b%cap)*2+1];rawL=(float)(l0+(l1-l0)*frac);rawR=(float)(r0+(r1-r0)*frac);double fill=(double)wr-rd;double correction=std::clamp((fill-target)*0.000001,-0.001,0.001);rd+=1.0+correction;}
+       if(rd+1.0<wr){uint64_t a=(uint64_t)rd,b=a+1;double frac=rd-a;float l0=ring[(a%cap)*2],r0=ring[(a%cap)*2+1],l1=ring[(b%cap)*2],r1=ring[(b%cap)*2+1];rawL=(float)(l0+(l1-l0)*frac);rawR=(float)(r0+(r1-r0)*frac);double fill=(double)wr-rd;double correction=std::clamp((fill-target)*0.000001,-0.001,0.001);rd+=1.0+correction;haveInput=true;}
       }else if(rd+kCenter+1.0<wr){
        uint64_t base=(uint64_t)rd;double frac=rd-base;size_t phase=(size_t)(frac*kPhases);double phaseFrac=frac*kPhases-phase;const float* c0=r->resampleTable.data()+phase*kTaps;const float* c1=c0+kTaps;double left=0,right=0;
        for(size_t t=0;t<kTaps;t++){int64_t index=(int64_t)base+(int64_t)t-(int64_t)kCenter;float sl=0,sr=0;if(index>=0){size_t slot=(size_t)((uint64_t)index%cap);sl=ring[slot*2];sr=ring[slot*2+1];}double coeff=c0[t]+(c1[t]-c0[t])*phaseFrac;left+=sl*coeff;right+=sr*coeff;}
-       rawL=(float)left;rawR=(float)right;double fill=(double)wr-rd;double correction=std::clamp((fill-target)*0.000001,-0.001,0.001);rd+=nominalStep*(1.0+correction);
+       rawL=(float)left;rawR=(float)right;double fill=(double)wr-rd;double correction=std::clamp((fill-target)*0.000001,-0.001,0.001);rd+=nominalStep*(1.0+correction);haveInput=true;
       }
       limiterPlayback.Process(rawL,rawR,out[i*2],out[i*2+1],limPlay);
+      const float gateStep=1.0f/std::max(1.0f,r->outputRate*0.003f);renderGate=haveInput?std::min(1.0f,renderGate+gateStep):std::max(0.0f,renderGate-gateStep);out[i*2]*=renderGate;out[i*2+1]*=renderGate;
       outMaxL=std::max(outMaxL,(double)std::abs(out[i*2]));outMaxR=std::max(outMaxR,(double)std::abs(out[i*2+1]));outSumL+=(double)out[i*2]*out[i*2];outSumR+=(double)out[i*2+1]*out[i*2+1];
     }
     if(avail){gOutputPeakL.store(ToDbfs(outMaxL),std::memory_order_relaxed);gOutputPeakR.store(ToDbfs(outMaxR),std::memory_order_relaxed);gOutputRmsL.store(ToDbfs(std::sqrt(outSumL/avail)),std::memory_order_relaxed);gOutputRmsR.store(ToDbfs(std::sqrt(outSumR/avail)),std::memory_order_relaxed);}
@@ -276,6 +278,7 @@ void SetEqBand(int band,EqBandSettings settings){if(band<0||band>=EQ_BAND_COUNT)
 EqBandSettings GetEqBand(int band){if(band<0||band>=EQ_BAND_COUNT)return {1000.0f,0.0f,1.0f};return {gEqBands[band].frequency.load(std::memory_order_relaxed),gEqBands[band].gain.load(std::memory_order_relaxed),gEqBands[band].q.load(std::memory_order_relaxed)};}
 int GetEqDisplayRate(){return g?g->inputRate:48000;}
 void SetLimiterDestinations(bool playback,bool recording){gLimiterPlayback.store(playback,std::memory_order_relaxed);gLimiterRecording.store(recording,std::memory_order_relaxed);}
+void ResetLimiterSettings(){SetLimiterSettings(kLimiterDefaults);SetLimiterDestinations(false,false);gLimiterPlaybackReduction.store(0.0f,std::memory_order_relaxed);gLimiterRecordingReduction.store(0.0f,std::memory_order_relaxed);}
 void SetLimiterSettings(LimiterSettings s){s.inputDb=std::clamp(s.inputDb,-12.0f,18.0f);s.thresholdDb=std::clamp(s.thresholdDb,-36.0f,0.0f);s.ceilingDb=std::clamp(s.ceilingDb,-12.0f,0.0f);s.attackMs=std::clamp(s.attackMs,0.0f,20.0f);s.releaseMs=std::clamp(s.releaseMs,10.0f,500.0f);s.lookaheadMs=std::clamp(s.lookaheadMs,0.0f,10.0f);s.kneeDb=std::clamp(s.kneeDb,0.0f,12.0f);s.outputDb=std::clamp(s.outputDb,-12.0f,12.0f);s.ratio=std::clamp(s.ratio,2.0f,20.0f);gLimiterSettings.inputDb.store(s.inputDb,std::memory_order_relaxed);gLimiterSettings.thresholdDb.store(s.thresholdDb,std::memory_order_relaxed);gLimiterSettings.ceilingDb.store(s.ceilingDb,std::memory_order_relaxed);gLimiterSettings.attackMs.store(s.attackMs,std::memory_order_relaxed);gLimiterSettings.releaseMs.store(s.releaseMs,std::memory_order_relaxed);gLimiterSettings.lookaheadMs.store(s.lookaheadMs,std::memory_order_relaxed);gLimiterSettings.kneeDb.store(s.kneeDb,std::memory_order_relaxed);gLimiterSettings.outputDb.store(s.outputDb,std::memory_order_relaxed);gLimiterSettings.ratio.store(s.ratio,std::memory_order_relaxed);}
 LimiterSettings GetLimiterSettings(){return {gLimiterSettings.inputDb.load(std::memory_order_relaxed),gLimiterSettings.thresholdDb.load(std::memory_order_relaxed),gLimiterSettings.ceilingDb.load(std::memory_order_relaxed),gLimiterSettings.attackMs.load(std::memory_order_relaxed),gLimiterSettings.releaseMs.load(std::memory_order_relaxed),gLimiterSettings.lookaheadMs.load(std::memory_order_relaxed),gLimiterSettings.kneeDb.load(std::memory_order_relaxed),gLimiterSettings.outputDb.load(std::memory_order_relaxed),gLimiterSettings.ratio.load(std::memory_order_relaxed)};}
 float GetLimiterReduction(bool recording){return (recording?gLimiterRecordingReduction:gLimiterPlaybackReduction).load(std::memory_order_relaxed);}

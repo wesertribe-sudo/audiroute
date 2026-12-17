@@ -2,6 +2,17 @@
 
 Audio Router verbindet jedes aktive Windows-Aufnahmegerät (z. B. Mikrofon, Line-In oder USB-Audiointerface) mit einem unabhängig gewählten Wiedergabeausgang. Die Electribe ist ein mögliches Quellgerät. Die App verwendet dafür WASAPI, Windows' native Audio-Schnittstelle. Line-In wird nur angezeigt, wenn der installierte Treiber ihn Windows als Aufnahmegerät bereitstellt.
 
+## Vorteile im Alltag
+
+- **Ohne DAW schnell hören:** Eingang und Ausgang auswählen, **Start** drücken und das Signal direkt mithören. Es ist kein Projekt und kein zusätzlicher Audio-Host nötig.
+- **Eingang und Ausgang frei kombinieren:** Ein Line-In oder Interface kann unabhängig auf Kopfhörer, Lautsprecher oder einen anderen Windows-Ausgang geroutet werden.
+- **Mit Discord und Systemton nutzbar:** WASAPI Shared erlaubt Windows, Audio Router, Discord und weitere Anwendungen auf demselben Wiedergabeendpunkt zu mischen.
+- **Bearbeitung nach Zweck trennen:** EQ und Limiter lassen sich unabhängig für Wiedergabe und Aufnahme zuschalten. So kann etwa das Monitoring geformt werden, während die Aufnahmekopie unbearbeitet bleibt.
+- **Format und Verluste nachvollziehen:** Die Oberfläche zeigt die verwendeten Raten und Puffer sowie WASAPI-Streamlatenz-Angaben. Aufnahmequeue-Verluste und gemeldete Capture-Unterbrechungen werden ausgewiesen.
+- **Lange Aufnahme ohne wachsenden RAM-Bedarf:** Float-WAV-Segmente werden von einem separaten Writer geschrieben. Die vorallokierte Queue bleibt gleich groß; die benötigte Datenträgerkapazität steigt weiterhin linear mit der Zeit.
+
+Die Vorteile gelten innerhalb der dokumentierten Grenzen: Shared Mode und Treiber bestimmen verfügbare Formate und Verzögerung; Sampleratenumwandlung ist nicht bitperfekt. Die Anwendung verspricht weder Null-Latenz noch eine verlustfreie zwölfstündige Aufnahme auf beliebiger Hardware. Prüfe Status, Queue-Verluste, Capture-Flags und freien Speicher für den jeweiligen Einsatz.
+
 ## Signalweg
 
 ```text
@@ -51,6 +62,8 @@ Beispiel bei 48 kHz Eingang, 44,1 kHz Ausgang und 10-ms-Puffer: Der interne Ziel
 
 Der Weg ist für geringe Verzögerung ausgelegt: eventgesteuerte WASAPI-Puffer, begrenzte vorallokierte Ringe und keine Datei-I/O, Speicherallokation oder Locks im Audioworker. Bei gleichen Raten läuft kein großer Sampleratenfilter. Bei unterschiedlichen Raten fallen 64 FIR-Taps pro Ausgangsframe und Kanal an; hinzu kommen sieben Biquad-Bänder pro aktivem EQ-Pfad. Der aktive Limiter ergänzt kanalgekoppelte Peak-Erkennung und Gainregelung pro Sample sowie bis zu 10 ms Vorhaltepuffer. Das ist eine feste Rechenlast, aber es wurde kein CPU-Benchmark durchgeführt. Der Audiothread registriert sich nicht bei MMCSS; sehr kleine Puffer können deshalb unter hoher Systemlast oder ungünstigen Treibern knacksen. Größere Puffer verringern das Ausfallrisiko, erhöhen aber das FIFO-Latenzbudget. Windows-Geräteperioden und USB-/Interface-Puffer können den kleinsten erreichbaren Wert begrenzen.
 
+Wenn Capture- und Render-Ereignis gleichzeitig anstehen, bedient der Audioworker zuerst den Render-Ausgang. Falls das interne Wiedergabe-FIFO dennoch kurz leerläuft, fährt eine 3-ms-Rampe den Ausgang weich in die Stille und beim Eintreffen neuer Samples wieder hoch. Das verhindert abrupte Pegelsprünge bei kurzen Leerlaufphasen, kann längere Dropouts oder Treiberknackser aber nicht verbergen. Falls Knackser auftreten, zuerst den Puffer auf 20 ms erhöhen und prüfen, ob CPU-Last, Gerätekonfiguration oder Treiberperioden die Ursache sind. Die WAV-Aufnahme kommt aus dem getrennten Capture-/Writer-Pfad und kann deshalb sauber sein, obwohl der Wiedergabeausgang wegen seines eigenen Puffers hörbar aussetzt.
+
 ## Live-Equalizer
 
 Der EQ hat sieben parametrische Peaking-Bänder. Die Kurve zeigt die kombinierte Frequenzantwort von 20 Hz bis 20 kHz. Jedes Band hat Frequenz, Gain und Q:
@@ -71,6 +84,8 @@ Der Limiter ist unabhängig für **Wiedergabe** und **Aufnahme** aktivierbar. Be
 
 Die Regler sind:
 
+Die Regler und wichtigen Auswahlfelder besitzen Hover-Erklärungen: Halte den Mauszeiger kurz auf einem Bedienelement, um dessen Funktion und Auswirkungen zu sehen. Bei den Limiter-Reglern erläutert der Hinweis insbesondere Threshold, Attack, Release, Lookahead und Ceiling.
+
 - **Input gain:** −12 bis +18 dB vor der Erkennung.
 - **Threshold:** −36 bis 0 dBFS; oberhalb der Schwelle setzt die Kompressionskennlinie ein.
 - **Ratio:** 2:1 bis 20:1; bestimmt, wie stark Pegel oberhalb des Thresholds reduziert werden. 20:1 ist der Standard.
@@ -81,7 +96,7 @@ Die Regler sind:
 - **Output gain:** −12 bis +12 dB nach der Gain-Regelung.
 - **Ceiling:** −12 bis 0 dBFS als absolute Sample-Peak-Grenze hinter dem Output-Gain.
 
-Standardwerte sind Input 0 dB, Threshold −6 dBFS, Ceiling −1 dBFS, Ratio 20:1, Attack 1 ms, Release 100 ms, Lookahead 3 ms, Knee 3 dB und Output 0 dB. Parameteränderungen werden im Audioworker geglättet. Der bearbeitete Signalzweig wird beim Ein-/Ausschalten überblendet. Die Anzeige `GR` zeigt die aktuelle Gain-Reduktion in dB.
+Bei jedem Programmstart werden die Standardwerte neu geladen: Input 0 dB, Threshold −6 dBFS, Ceiling −1 dBFS, Ratio 20:1, Attack 1 ms, Release 100 ms, Lookahead 3 ms, Knee 3 dB und Output 0 dB. Wiedergabe- und Aufnahme-Limiter starten beide **aus**; die Oberfläche kennzeichnet den Zustand und zeigt die Werte der Standardkonfiguration. Änderungen gelten bis zum Schließen der Anwendung und werden nicht gespeichert. Parameteränderungen werden im Audioworker geglättet. Das Aktivieren oder Deaktivieren blendet den bearbeiteten Pfad über 5 ms ein beziehungsweise aus. Im Dauerzustand ohne aktivierten Limiter läuft das Signal unverändert daran vorbei. Die Anzeige `GR` zeigt die aktuelle Gain-Reduktion in dB.
 
 Die Wiedergabebegrenzung liegt **nach** dem Sampleratenwandler, die Aufnahmebegrenzung nach dem Aufnahme-EQ und vor der Aufnahmequeue. Aktivierter Lookahead fügt im jeweils bearbeiteten Signalweg bis zu 10 ms Verzögerung hinzu; beim Beginn einer Aufnahme kann dessen Anfang entsprechend kurz mit Stille gefüllt sein, weil der Limiter keinen Ton aus der Zeit vor dem Aufnahmestart übernehmen soll. Bei ausgeschaltetem Limiter wird der trockene EQ-Ausgang direkt weitergereicht und erhält keine Lookahead-Verzögerung.
 
