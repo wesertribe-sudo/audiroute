@@ -6,6 +6,8 @@
 struct AudioDevice { std::wstring id, name; };
 struct DeviceFormatInfo { std::wstring text, capabilities; std::vector<int> commonRates; };
 enum class RecordState { Idle, Starting, Recording, Stopping, Complete, Dropped, Failed, Limit };
+constexpr int EQ_BAND_COUNT = 7;
+struct EqBandSettings { float frequency, gainDb, q; };
 bool EnumerateDevices(bool capture, std::vector<AudioDevice>& out, std::wstring& error);
 bool InspectDevice(const std::wstring& id, DeviceFormatInfo& info, std::wstring& error);
 bool StartRoute(const std::wstring& inputId, const std::wstring& outputId, int bufferMs, bool allowResampling, std::wstring& status, std::wstring& error);
@@ -15,3 +17,8 @@ bool StartRecording(const std::wstring& path, std::wstring& error);
 void StopRecording();
 RecordState GetRecordState();
 uint64_t GetRecordDroppedFrames();
+void SetEqDestinations(bool playback, bool recording);
+void SetEqBand(int band, EqBandSettings settings);
+EqBandSettings GetEqBand(int band);
+float GetEqResponseDb(float frequencyHz, int sampleRate);
+int GetEqDisplayRate();

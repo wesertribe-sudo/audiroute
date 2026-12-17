@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <iterator>
+#include <array>
 
 template<class T> struct Ptr {
  T* p=nullptr; Ptr()=default; ~Ptr(){ if(p)p->Release(); } Ptr(const Ptr&)=delete; Ptr& operator=(const Ptr&)=delete;
@@ -23,6 +24,22 @@ template<class T> struct Ptr {
 namespace {
 constexpr int rates[]={8000,11025,16000,22050,32000,44100,48000,88200,96000,176400,192000};
 constexpr size_t kTaps=64,kPhases=256,kCenter=kTaps/2;
+constexpr EqBandSettings kEqDefaults[EQ_BAND_COUNT]={{60.0f,0.0f,1.0f},{150.0f,0.0f,1.0f},{400.0f,0.0f,1.0f},{1000.0f,0.0f,1.0f},{2500.0f,0.0f,1.0f},{6000.0f,0.0f,1.0f},{12000.0f,0.0f,1.0f}};
+struct AtomicEqBand {std::atomic<float> frequency{1000.0f},gain{0.0f},q{1.0f};};
+std::array<AtomicEqBand,EQ_BAND_COUNT> gEqBands{};
+struct EqDefaultsInit {EqDefaultsInit(){for(int i=0;i<EQ_BAND_COUNT;i++){gEqBands[i].frequency=kEqDefaults[i].frequency;gEqBands[i].gain=kEqDefaults[i].gainDb;gEqBands[i].q=kEqDefaults[i].q;}}} gEqDefaultsInit;
+std::atomic<bool> gEqPlayback{false},gEqRecording{false};
+struct Biquad {float b0=1,b1=0,b2=0,a1=0,a2=0;};
+Biquad MakePeak(float frequency,float gainDb,float q,int rate){
+ constexpr double pi=3.14159265358979323846;double f=std::clamp((double)frequency,10.0,std::max(10.0,(double)rate*0.45));double Q=std::clamp((double)q,0.3,10.0);double A=std::pow(10.0,(double)gainDb/40.0),w=2*pi*f/rate,alpha=std::sin(w)/(2*Q),c=std::cos(w);double a0=1+alpha/A;
+ Biquad b;b.b0=(float)((1+alpha*A)/a0);b.b1=(float)((-2*c)/a0);b.b2=(float)((1-alpha*A)/a0);b.a1=(float)((-2*c)/a0);b.a2=(float)((1-alpha/A)/a0);return b;
+}
+struct EqProcessor {
+ EqBandSettings smooth[EQ_BAND_COUNT]{};Biquad coeff[EQ_BAND_COUNT]{};float z1[EQ_BAND_COUNT][2]{},z2[EQ_BAND_COUNT][2]{};bool initialized=false;
+ void Update(int rate){for(int i=0;i<EQ_BAND_COUNT;i++){EqBandSettings target{gEqBands[i].frequency.load(std::memory_order_relaxed),gEqBands[i].gain.load(std::memory_order_relaxed),gEqBands[i].q.load(std::memory_order_relaxed)};if(!initialized)smooth[i]=target;else{smooth[i].frequency+=0.2f*(target.frequency-smooth[i].frequency);smooth[i].gainDb+=0.2f*(target.gainDb-smooth[i].gainDb);smooth[i].q+=0.2f*(target.q-smooth[i].q);}coeff[i]=MakePeak(smooth[i].frequency,smooth[i].gainDb,smooth[i].q,rate);}initialized=true;}
+ static float Run(float x,const Biquad& c,float& z1,float& z2){float y=c.b0*x+z1;z1=c.b1*x-c.a1*y+z2;z2=c.b2*x-c.a2*y;if(std::abs(z1)<1e-20f)z1=0;if(std::abs(z2)<1e-20f)z2=0;return y;}
+ void Process(float inL,float inR,float& outL,float& outR){outL=inL;outR=inR;for(int i=0;i<EQ_BAND_COUNT;i++){outL=Run(outL,coeff[i],z1[i][0],z2[i][0]);outR=Run(outR,coeff[i],z1[i][1],z2[i][1]);}}
+};
 struct Recorder {
  std::vector<float> queue; size_t capacity=0; int rate=0; std::wstring path;
  std::atomic<uint64_t> readFrame{0},writeFrame{0},dropped{0};
@@ -53,6 +70,7 @@ struct Runtime {
  Ptr<IAudioClient> inClient,outClient; Ptr<IAudioCaptureClient> capture; Ptr<IAudioRenderClient> render;
  HANDLE inEvent=nullptr,outEvent=nullptr,stopEvent=nullptr; std::thread worker;
  int inputRate=0,outputRate=0,bufferMs=10; UINT32 inFrames=0,outFrames=0; REFERENCE_TIME inLatency=0,outLatency=0;std::vector<float> resampleTable;
+ std::vector<float> playbackScratch,recordScratch;
  std::atomic<Recorder*> recorder{nullptr}; Recorder* currentRecorder=nullptr; std::vector<std::unique_ptr<Recorder>> recorders;
  ~Runtime(){if(inEvent)CloseHandle(inEvent);if(outEvent)CloseHandle(outEvent);if(stopEvent)CloseHandle(stopEvent);}
 };
@@ -111,6 +129,7 @@ void Worker(Runtime* r){
  HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED); (void)init;
  HANDLE handles[]={r->stopEvent,r->inEvent,r->outEvent}; constexpr size_t cap=16384;
  float* ring=new(std::nothrow) float[cap*2]; if(!ring){gRunning=false;if(init==S_OK||init==S_FALSE)CoUninitialize();return;}
+ EqProcessor eqPlayback,eqRecording;
  double rd=0.0; uint64_t wr=0; bool failed=false;
  while(gRunning.load(std::memory_order_relaxed)){
   DWORD w=WaitForMultipleObjects(3,handles,FALSE,1000); if(w==WAIT_OBJECT_0)break;
@@ -118,8 +137,13 @@ void Worker(Runtime* r){
   if(w==WAIT_OBJECT_0+1){
    UINT32 packets=0; if(FAILED(r->capture->GetNextPacketSize(&packets))){failed=true;break;}
    while(packets){BYTE* data=nullptr;UINT32 frames=0;DWORD flags=0; if(FAILED(r->capture->GetBuffer(&data,&frames,&flags,nullptr,nullptr))){failed=true;break;}
-    const float* src=(const float*)data;QueueRecording(r,src,frames,(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0);
-     for(UINT32 i=0;i<frames;i++) {uint64_t next=wr+1;uint64_t oldest=rd>(double)kCenter?(uint64_t)rd-kCenter:0;if(next-oldest<cap){float l=0,rr=0;if(!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){l=src[i*2];rr=src[i*2+1];}ring[(wr%cap)*2]=l;ring[(wr%cap)*2+1]=rr;wr=next;} }
+    const float* src=(const float*)data;bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
+    if(frames>r->playbackScratch.size()/2){r->capture->ReleaseBuffer(frames);failed=true;break;}
+    eqPlayback.Update(r->inputRate);eqRecording.Update(r->inputRate);bool eqPlay=gEqPlayback.load(std::memory_order_relaxed),eqRecord=gEqRecording.load(std::memory_order_relaxed);
+    for(UINT32 i=0;i<frames;i++){float l=silent?0.0f:src[i*2],rr=silent?0.0f:src[i*2+1],pl,pr,rl,rrr;eqPlayback.Process(l,rr,pl,pr);eqRecording.Process(l,rr,rl,rrr);r->playbackScratch[i*2]=eqPlay?pl:l;r->playbackScratch[i*2+1]=eqPlay?pr:rr;r->recordScratch[i*2]=eqRecord?rl:l;r->recordScratch[i*2+1]=eqRecord?rrr:rr;}
+    QueueRecording(r,eqRecord?r->recordScratch.data():src,frames,eqRecord?false:silent);
+    const float* routed=r->playbackScratch.data();
+    for(UINT32 i=0;i<frames;i++) {uint64_t next=wr+1;uint64_t oldest=rd>(double)kCenter?(uint64_t)rd-kCenter:0;if(next-oldest<cap){ring[(wr%cap)*2]=routed[i*2];ring[(wr%cap)*2+1]=routed[i*2+1];wr=next;} }
     if(FAILED(r->capture->ReleaseBuffer(frames))){failed=true;break;} if(FAILED(r->capture->GetNextPacketSize(&packets))){failed=true;break;}
    }
    if(failed)break;
@@ -184,6 +208,7 @@ bool StartRoute(const std::wstring& inputId,const std::wstring& outputId,int buf
  h=r->outClient->GetService(__uuidof(IAudioRenderClient),(void**)r->render.put());if(FAILED(h)){error=L"WASAPI-Wiedergabepuffer ist nicht verfugbar.";return false;}
  h=r->outClient->GetBufferSize(&r->outFrames);if(FAILED(h)||!r->outFrames){error=L"WASAPI-Puffergröße konnte nicht ermittelt werden.";return false;}
  h=r->inClient->GetBufferSize(&r->inFrames);if(FAILED(h)){error=L"Aufnahmepuffergröße konnte nicht ermittelt werden.";return false;}
+ r->playbackScratch.resize((size_t)r->inFrames*2);r->recordScratch.resize((size_t)r->inFrames*2);
  r->inClient->GetStreamLatency(&r->inLatency);r->outClient->GetStreamLatency(&r->outLatency);
  BYTE* initial=nullptr;h=r->render->GetBuffer(r->outFrames,&initial);if(FAILED(h)){error=L"Wiedergabepuffer konnte nicht vorbereitet werden.";return false;}
  h=r->render->ReleaseBuffer(r->outFrames,AUDCLNT_BUFFERFLAGS_SILENT);if(FAILED(h)){error=L"Wiedergabepuffer konnte nicht freigegeben werden.";return false;}
@@ -207,3 +232,12 @@ bool StartRecording(const std::wstring& path,std::wstring& error){
 void StopRecording(){if(!g||!g->currentRecorder)return;auto* r=g->currentRecorder;auto st=r->state.load();if(st==RecordState::Starting||st==RecordState::Recording){r->state=RecordState::Stopping;r->accepting=false;}}
 RecordState GetRecordState(){return g&&g->currentRecorder?g->currentRecorder->state.load():gLastRecordState.load();}
 uint64_t GetRecordDroppedFrames(){return g&&g->currentRecorder?g->currentRecorder->dropped.load():gLastDropped.load();}
+void SetEqDestinations(bool playback,bool recording){gEqPlayback.store(playback,std::memory_order_relaxed);gEqRecording.store(recording,std::memory_order_relaxed);}
+void SetEqBand(int band,EqBandSettings settings){if(band<0||band>=EQ_BAND_COUNT)return;settings.frequency=std::clamp(settings.frequency,20.0f,20000.0f);settings.gainDb=std::clamp(settings.gainDb,-18.0f,18.0f);settings.q=std::clamp(settings.q,0.3f,10.0f);gEqBands[band].frequency.store(settings.frequency,std::memory_order_relaxed);gEqBands[band].gain.store(settings.gainDb,std::memory_order_relaxed);gEqBands[band].q.store(settings.q,std::memory_order_relaxed);}
+EqBandSettings GetEqBand(int band){if(band<0||band>=EQ_BAND_COUNT)return {1000.0f,0.0f,1.0f};return {gEqBands[band].frequency.load(std::memory_order_relaxed),gEqBands[band].gain.load(std::memory_order_relaxed),gEqBands[band].q.load(std::memory_order_relaxed)};}
+int GetEqDisplayRate(){return g?g->inputRate:48000;}
+float GetEqResponseDb(float frequencyHz,int sampleRate){
+ constexpr double pi=3.14159265358979323846;double freq=std::clamp((double)frequencyHz,10.0,std::max(10.0,(double)sampleRate*0.49));double w=2*pi*freq/sampleRate,s1=std::sin(w),c1=std::cos(w),s2=std::sin(2*w),c2=std::cos(2*w),db=0;
+ for(int i=0;i<EQ_BAND_COUNT;i++){auto p=GetEqBand(i);auto b=MakePeak(p.frequency,p.gainDb,p.q,sampleRate);double nr=b.b0+b.b1*c1+b.b2*c2,ni=-b.b1*s1-b.b2*s2,dr=1+b.a1*c1+b.a2*c2,di=-b.a1*s1-b.a2*s2;double mag=std::sqrt((nr*nr+ni*ni)/std::max(1e-20,dr*dr+di*di));db+=20*std::log10(std::max(1e-10,mag));}
+ return (float)db;
+}

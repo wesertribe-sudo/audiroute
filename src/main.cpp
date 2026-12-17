@@ -3,15 +3,42 @@
 #include <dbt.h>
 #include <objbase.h>
 #include <commdlg.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr int ID_IN=1001,ID_OUT=1002,ID_REFRESH=1003,ID_START=1004,ID_STOP=1005,ID_INFO=1006,ID_BUFFER=1007,ID_STATUS=1008,ID_RECORD=1009,ID_RESAMPLE=1010;
-HWND win,cin,cout,info,statusText,recordText,bufferBox,resampleCheck,startButton,stopButton,recordButton;
+constexpr int ID_IN=1001,ID_OUT=1002,ID_REFRESH=1003,ID_START=1004,ID_STOP=1005,ID_INFO=1006,ID_BUFFER=1007,ID_STATUS=1008,ID_RECORD=1009,ID_RESAMPLE=1010,ID_EQ_PLAY=1011,ID_EQ_RECORD=1012;
+HWND win,cin,cout,info,statusText,recordText,bufferBox,resampleCheck,startButton,stopButton,recordButton,eqCurve,eqInfo,eqPlayCheck,eqRecordCheck;
 std::vector<AudioDevice> inputs,outputs;
 std::wstring activeStatus;
+int selectedEqBand=0,dragEqBand=-1;
 void SetStatus(const std::wstring& s){SetWindowTextW(statusText,s.c_str());}
+constexpr int EQ_LEFT=42,EQ_RIGHT=10,EQ_TOP=12,EQ_BOTTOM=24;
+double EqFreqAt(int x,int width){double t=std::clamp((double)(x-EQ_LEFT)/std::max(1,width-EQ_LEFT-EQ_RIGHT),0.0,1.0);return 20.0*std::pow(1000.0,t);}
+int EqXAt(float hz,int width){double t=std::log(std::clamp((double)hz,20.0,20000.0)/20.0)/std::log(1000.0);return EQ_LEFT+(int)std::lround(t*(width-EQ_LEFT-EQ_RIGHT));}
+int EqYAt(float db,int height){double t=(18.0-std::clamp((double)db,-18.0,18.0))/36.0;return EQ_TOP+(int)std::lround(t*(height-EQ_TOP-EQ_BOTTOM));}
+float EqGainAt(int y,int height){double t=std::clamp((double)(y-EQ_TOP)/std::max(1,height-EQ_TOP-EQ_BOTTOM),0.0,1.0);return (float)(18.0-36.0*t);}
+void UpdateEqInfo(){if(!eqInfo)return;auto b=GetEqBand(selectedEqBand);std::wstring s=L"Band "+std::to_wstring(selectedEqBand+1)+L" · "+std::to_wstring((int)std::lround(b.frequency))+L" Hz · "+std::to_wstring(b.gainDb).substr(0,4)+L" dB · Q "+std::to_wstring(b.q).substr(0,4)+L" (Punkt ziehen; Mausrad = Bandbreite)";SetWindowTextW(eqInfo,s.c_str());if(eqCurve)InvalidateRect(eqCurve,nullptr,FALSE);}
+LRESULT CALLBACK EqProc(HWND h,UINT m,WPARAM w,LPARAM l){
+ switch(m){
+ case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT rc;GetClientRect(h,&rc);HBRUSH bg=CreateSolidBrush(RGB(20,23,29));FillRect(dc,&rc,bg);DeleteObject(bg);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(165,175,190));int width=rc.right,height=rc.bottom,plotBottom=height-EQ_BOTTOM;
+  HPEN grid=CreatePen(PS_SOLID,1,RGB(52,59,69)),old=(HPEN)SelectObject(dc,grid);
+  for(float db=-18;db<=18;db+=6){int y=EqYAt(db,height);MoveToEx(dc,EQ_LEFT,y,nullptr);LineTo(dc,width-EQ_RIGHT,y);wchar_t label[16];swprintf_s(label,L"%.0f",db);TextOutW(dc,3,y-7,label,(int)wcslen(label));}
+  const double ticks[]={20,50,100,200,500,1000,2000,5000,10000,20000};for(double f:ticks){int x=EqXAt((float)f,width);MoveToEx(dc,x,EQ_TOP,nullptr);LineTo(dc,x,plotBottom);wchar_t label[16];if(f>=1000)swprintf_s(label,L"%.0fk",f/1000);else swprintf_s(label,L"%.0f",f);TextOutW(dc,x-12,height-18,label,(int)wcslen(label));}
+  SelectObject(dc,old);DeleteObject(grid);
+  std::vector<POINT> pts;int span=std::max(1,width-EQ_LEFT-EQ_RIGHT);pts.reserve(span+1);int rate=GetEqDisplayRate();for(int x=EQ_LEFT;x<=width-EQ_RIGHT;x++){double f=EqFreqAt(x,width);pts.push_back({x,EqYAt(GetEqResponseDb((float)f,rate),height)});}HPEN curve=CreatePen(PS_SOLID,2,RGB(65,205,245));old=(HPEN)SelectObject(dc,curve);if(pts.size()>1)Polyline(dc,pts.data(),(int)pts.size());SelectObject(dc,old);DeleteObject(curve);
+  for(int i=0;i<EQ_BAND_COUNT;i++){auto b=GetEqBand(i);int x=EqXAt(b.frequency,width),y=EqYAt(b.gainDb,height);COLORREF color=i==selectedEqBand?RGB(255,195,70):RGB(245,245,245);HPEN pen=CreatePen(PS_SOLID,2,color);HBRUSH brush=CreateSolidBrush(RGB(35,42,52));HPEN po=(HPEN)SelectObject(dc,pen);HBRUSH bo=(HBRUSH)SelectObject(dc,brush);Ellipse(dc,x-6,y-6,x+7,y+7);SelectObject(dc,po);SelectObject(dc,bo);DeleteObject(pen);DeleteObject(brush);}
+  EndPaint(h,&ps);return 0;}
+ case WM_LBUTTONDOWN:{int x=GET_X_LPARAM(l),y=GET_Y_LPARAM(l),width=0;RECT rc;GetClientRect(h,&rc);width=rc.right;int best=-1,bestDist=15*15;for(int i=0;i<EQ_BAND_COUNT;i++){auto b=GetEqBand(i);int dx=x-EqXAt(b.frequency,width),dy=y-EqYAt(b.gainDb,rc.bottom),d=dx*dx+dy*dy;if(d<bestDist){best=i;bestDist=d;}}if(best>=0){selectedEqBand=best;dragEqBand=best;SetCapture(h);UpdateEqInfo();}return 0;}
+ case WM_MOUSEMOVE:if(dragEqBand>=0){RECT rc;GetClientRect(h,&rc);auto b=GetEqBand(dragEqBand);b.frequency=(float)EqFreqAt(GET_X_LPARAM(l),rc.right);b.gainDb=EqGainAt(GET_Y_LPARAM(l),rc.bottom);SetEqBand(dragEqBand,b);UpdateEqInfo();}return 0;
+ case WM_LBUTTONUP:if(dragEqBand>=0){dragEqBand=-1;ReleaseCapture();}return 0;
+ case WM_MOUSEWHEEL:{auto b=GetEqBand(selectedEqBand);double step=std::pow(1.12,(double)GET_WHEEL_DELTA_WPARAM(w)/WHEEL_DELTA);b.q=(float)std::clamp((double)b.q*step,0.3,10.0);SetEqBand(selectedEqBand,b);UpdateEqInfo();return 0;}
+ }return DefWindowProcW(h,m,w,l);
+}
 void UpdateRecordingUi(){
  if(!recordButton)return;RecordState s=GetRecordState();bool active=RouteRunning();std::wstring label,button;
  switch(s){
@@ -57,15 +84,21 @@ LRESULT CALLBACK Proc(HWND h,UINT m,WPARAM w,LPARAM l){switch(m){case WM_CREATE:
   resampleCheck=CreateWindowW(L"BUTTON",L"Samplerraten wandeln",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,405,152,155,28,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RESAMPLE)),nullptr,nullptr);SendMessageW(resampleCheck,BM_SETCHECK,BST_CHECKED,0);
   startButton=CreateWindowW(L"BUTTON",L"Start",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,18,196,100,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_START)),nullptr,nullptr);stopButton=CreateWindowW(L"BUTTON",L"Stopp",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,130,196,100,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STOP)),nullptr,nullptr);recordButton=CreateWindowW(L"BUTTON",L"Aufnahme …",WS_CHILD|WS_VISIBLE|BS_PUSHBUTTON,244,196,170,34,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_RECORD)),nullptr,nullptr);
   label(L"Formatinformation",18,246,250);info=CreateWindowW(L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_MULTILINE|ES_READONLY|WS_VSCROLL,18,270,520,116,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_INFO)),nullptr,nullptr);
-  statusText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,395,520,32,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)),nullptr,nullptr);recordText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,430,520,26,h,nullptr,nullptr,nullptr);Refresh();return 0;}
- case WM_COMMAND: switch(LOWORD(w)){case ID_REFRESH:Refresh();return 0;case ID_START:Start();return 0;case ID_STOP:StopRoute();activeStatus.clear();SetStatus(L"Inaktiv · gestoppt");UpdateRecordingUi();return 0;case ID_RECORD:ToggleRecording();return 0;case ID_IN:case ID_OUT:if(HIWORD(w)==CBN_SELCHANGE)UpdateInfo();return 0;}break;
+  statusText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,395,548,30,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_STATUS)),nullptr,nullptr);recordText=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,428,548,24,h,nullptr,nullptr,nullptr);
+  label(L"7-Band-Equalizer · Punkte ziehen: Frequenz und Gain · Mausrad: Bandbreite",18,460,545);
+  eqPlayCheck=CreateWindowW(L"BUTTON",L"EQ auf Wiedergabe",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,18,482,170,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_PLAY)),nullptr,nullptr);
+  eqRecordCheck=CreateWindowW(L"BUTTON",L"EQ auf Aufnahme",WS_CHILD|WS_VISIBLE|BS_AUTOCHECKBOX,194,482,170,24,h,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_EQ_RECORD)),nullptr,nullptr);
+  eqInfo=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_VISIBLE|SS_LEFT,18,506,548,20,h,nullptr,nullptr,nullptr);
+  eqCurve=CreateWindowW(L"AudioRouterEqCurve",L"",WS_CHILD|WS_VISIBLE,18,528,548,166,h,nullptr,GetModuleHandleW(nullptr),nullptr);SetEqDestinations(false,false);UpdateEqInfo();Refresh();return 0;}
+ case WM_COMMAND: switch(LOWORD(w)){case ID_REFRESH:Refresh();return 0;case ID_START:Start();return 0;case ID_STOP:StopRoute();activeStatus.clear();SetStatus(L"Inaktiv · gestoppt");UpdateRecordingUi();return 0;case ID_RECORD:ToggleRecording();return 0;case ID_EQ_PLAY:case ID_EQ_RECORD:SetEqDestinations(SendMessageW(eqPlayCheck,BM_GETCHECK,0,0)==BST_CHECKED,SendMessageW(eqRecordCheck,BM_GETCHECK,0,0)==BST_CHECKED);return 0;case ID_IN:case ID_OUT:if(HIWORD(w)==CBN_SELCHANGE)UpdateInfo();return 0;}break;
  case WM_DEVICECHANGE:if(w==DBT_DEVNODES_CHANGED){SetStatus(L"Geräteänderung erkannt · Aktualisieren drücken");}return 0;
  case WM_TIMER:if(w==1){if(!activeStatus.empty()&&!RouteRunning()){StopRoute();activeStatus.clear();SetStatus(L"Stream abgebrochen · Gerät getrennt oder WASAPI-Fehler; Aktualisieren und erneut auswählen.");}UpdateRecordingUi();}return 0;
  case WM_DESTROY:StopRoute();PostQuitMessage(0);return 0;}return DefWindowProcW(h,m,w,l);}
 }
 int WINAPI wWinMain(HINSTANCE inst,HINSTANCE, PWSTR,int show){
  CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);INITCOMMONCONTROLSEX c{sizeof(c),ICC_STANDARD_CLASSES};InitCommonControlsEx(&c);
+ WNDCLASSW eqwc{};eqwc.lpfnWndProc=EqProc;eqwc.hInstance=inst;eqwc.lpszClassName=L"AudioRouterEqCurve";eqwc.hCursor=LoadCursorW(nullptr,IDC_CROSS);eqwc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&eqwc);
  WNDCLASSW wc{};wc.lpfnWndProc=Proc;wc.hInstance=inst;wc.lpszClassName=L"LineMonitorWindow";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassW(&wc);
-  win=CreateWindowW(wc.lpszClassName,L"Line Monitor · WASAPI",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,580,500,nullptr,nullptr,inst,nullptr);SetTimer(win,1,500,nullptr);ShowWindow(win,show);
+  win=CreateWindowW(wc.lpszClassName,L"Audio Router · WASAPI",WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX, CW_USEDEFAULT,CW_USEDEFAULT,600,740,nullptr,nullptr,inst,nullptr);SetTimer(win,1,500,nullptr);ShowWindow(win,show);
  MSG msg;while(GetMessageW(&msg,nullptr,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}CoUninitialize();return (int)msg.wParam;
 }
